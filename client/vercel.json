@@ -1,7 +1,7 @@
 {
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://YOUR-BACKEND-URL/api/:path*" },
-    { "source": "/socket.io/:path*", "destination": "https://YOUR-BACKEND-URL/socket.io/:path*" },
+    { "source": "/api/:path*", "destination": "https://worker-time-tracker.onrender.com/api/:path*" },
+    { "source": "/socket.io/:path*", "destination": "https://worker-time-tracker.onrender.com/socket.io/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
