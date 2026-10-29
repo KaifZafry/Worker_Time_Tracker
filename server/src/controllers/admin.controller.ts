@@ -1,0 +1,57 @@
+import type { Request } from 'express';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { parseId } from '../utils/objectId.js';
+import * as workTypes from '../services/workType.service.js';
+import * as workers from '../services/worker.service.js';
+import * as zones from '../services/zone.service.js';
+import * as holidays from '../services/holiday.service.js';
+
+const id = (req: Request) => parseId(req.params.id);
+
+export const workTypeCtrl = {
+  list: asyncHandler(async (_req, res) => res.json({ workTypes: await workTypes.listWorkTypes() })),
+  create: asyncHandler(async (req, res) =>
+    res.status(201).json({ workType: await workTypes.createWorkType(req.body.name) })),
+  update: asyncHandler(async (req, res) => res.json({ workType: await workTypes.updateWorkType(id(req), req.body) })),
+};
+
+export const workerCtrl = {
+  list: asyncHandler(async (_req, res) => res.json({ workers: await workers.listWorkers() })),
+  create: asyncHandler(async (req, res) => res.status(201).json({ worker: await workers.createWorker(req.body) })),
+  update: asyncHandler(async (req, res) => res.json({ worker: await workers.updateWorker(id(req), req.body) })),
+  resetPassword: asyncHandler(async (req, res) => {
+    await workers.resetPassword(id(req), req.body.password);
+    res.status(204).end();
+  }),
+  deactivate: asyncHandler(async (req, res) => res.json({ worker: await workers.setActive(id(req), false) })),
+  activate: asyncHandler(async (req, res) => res.json({ worker: await workers.setActive(id(req), true) })),
+  remove: asyncHandler(async (req, res) => {
+    await workers.deleteWorker(id(req));
+    res.status(204).end();
+  }),
+};
+
+export const zoneCtrl = {
+  list: asyncHandler(async (_req, res) => res.json(await zones.listZonesWithTravel())),
+  create: asyncHandler(async (req, res) => res.status(201).json({ zone: await zones.createZone(req.body.name) })),
+  rename: asyncHandler(async (req, res) => res.json({ zone: await zones.renameZone(id(req), req.body.name) })),
+  remove: asyncHandler(async (req, res) => {
+    await zones.deleteZone(id(req));
+    res.status(204).end();
+  }),
+  setTravel: asyncHandler(async (req, res) => {
+    const { zoneAId, zoneBId, minutes } = req.body;
+    res.json({ travelTime: await zones.setTravelTime(zoneAId, zoneBId, minutes) });
+  }),
+};
+
+export const holidayCtrl = {
+  list: asyncHandler(async (_req, res) => res.json({ holidays: await holidays.listHolidays() })),
+  create: asyncHandler(async (req, res) =>
+    res.status(201).json({ holiday: await holidays.createHoliday(req.body.date, req.body.label) })),
+  remove: asyncHandler(async (req, res) => {
+    await holidays.deleteHoliday(id(req));
+    res.status(204).end();
+  }),
+  prefillBc: asyncHandler(async (req, res) => res.json({ holidays: await holidays.prefillBc(req.body.year) })),
+};

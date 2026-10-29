@@ -1,0 +1,252 @@
+import type { Types } from 'mongoose';
+import { Job } from '../models/Job.js';
+import { TimeEntry } from '../models/TimeEntry.js';
+import { TimeEntryAudit } from '../models/TimeEntryAudit.js';
+import { User } from '../models/User.js';
+import { WorkType } from '../models/WorkType.js';
+import { AppError } from '../utils/AppError.js';
+import { dayStartOf, localDate, localDateTime, localToUtc, shiftDate } from '../utils/time.js';
+import { getOrgTimezone } from './org.service.js';
+import { emitToAdmins, emitToUser } from './realtime.service.js';
+
+const MAX_ENTRY_MS = 7 * 24 * 3_600_000;
+const DEFAULT_RANGE_DAYS = 14;
+
+export interface TimesheetFilters {
+  workerId?: string;
+  jobId?: string;
+  workTypeId?: string;
+  from?: string; // YYYY-MM-DD, org timezone, inclusive
+  to?: string; // YYYY-MM-DD, org timezone, inclusive
+  edited?: boolean;
+  limit?: number;
+}
+
+type EntryLean = {
+  _id: Types.ObjectId;
+  workerId: Types.ObjectId;
+  jobId: Types.ObjectId;
+  workTypeId: Types.ObjectId;
+  startedAt: Date;
+  endedAt: Date | null;
+  isTailgate: boolean;
+  hourlyRateCentsSnapshot: number | null;
+  travelMinutes: number;
+  editedAt: Date | null;
+};
+
+const minutesBetween = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime()) / 60_000);
+
+async function nameMaps(entries: EntryLean[]) {
+  const ids = (k: 'workerId' | 'jobId' | 'workTypeId') => [...new Set(entries.map((e) => e[k].toString()))];
+  const [users, jobs, types] = await Promise.all([
+    User.find({ _id: { $in: ids('workerId') } }, 'name').lean(),
+    Job.find({ _id: { $in: ids('jobId') } }, 'name').lean(),
+    WorkType.find({ _id: { $in: ids('workTypeId') } }, 'name').lean(),
+  ]);
+  const m = (rows: { _id: Types.ObjectId; name: string }[]) => new Map(rows.map((r) => [r._id.toString(), r.name]));
+  return { users: m(users), jobs: m(jobs), types: m(types) };
+}
+
+export async function toEntryDtos(entries: EntryLean[], tz: string) {
+  const names = await nameMaps(entries);
+  return entries.map((e) => ({
+    id: e._id.toString(),
+    worker: { id: e.workerId.toString(), name: names.users.get(e.workerId.toString()) ?? '' },
+    job: { id: e.jobId.toString(), name: names.jobs.get(e.jobId.toString()) ?? '' },
+    workType: { id: e.workTypeId.toString(), name: names.types.get(e.workTypeId.toString()) ?? '' },
+    startedAt: e.startedAt.toISOString(),
+    endedAt: e.endedAt ? e.endedAt.toISOString() : null,
+    startedLocal: localDateTime(e.startedAt, tz),
+    endedLocal: e.endedAt ? localDateTime(e.endedAt, tz) : null,
+    minutes: e.endedAt ? minutesBetween(e.startedAt, e.endedAt) : null,
+    travelMinutes: e.travelMinutes,
+    isTailgate: e.isTailgate,
+    hourlyRate: e.hourlyRateCentsSnapshot == null ? null : e.hourlyRateCentsSnapshot / 100,
+    isEdited: !!e.editedAt,
+  }));
+}
+
+/** Resolves the filter range. Defaults to the last 14 local days including today. */
+function resolveRange(f: TimesheetFilters, tz: string) {
+  const to = f.to ?? localDate(new Date(), tz);
+  const from = f.from ?? shiftDate(to, -(DEFAULT_RANGE_DAYS - 1));
+  if (from > to) throw AppError.badRequest('"from" must not be after "to"');
+  return { from, to, start: dayStartOf(from, tz), end: dayStartOf(shiftDate(to, 1), tz) };
+}
+
+export async function queryTimesheet(f: TimesheetFilters) {
+  const tz = await getOrgTimezone();
+  const range = resolveRange(f, tz);
+  const filter: Record<string, unknown> = { voidedAt: null, startedAt: { $gte: range.start, $lt: range.end } };
+  if (f.workerId) filter.workerId = f.workerId;
+  if (f.jobId) filter.jobId = f.jobId;
+  if (f.workTypeId) filter.workTypeId = f.workTypeId;
+  if (f.edited) filter.editedAt = { $ne: null };
+
+  const entries = (await TimeEntry.find(filter).sort({ startedAt: -1 }).limit(f.limit ?? 1000).lean()) as EntryLean[];
+  const dtos = await toEntryDtos(entries, tz);
+  const totalMinutes = dtos.reduce((s, e) => s + (e.minutes ?? 0), 0);
+  return {
+    timezone: tz,
+    range: { from: range.from, to: range.to },
+    count: dtos.length,
+    // Labour only (finished entries); travel is reported per entry. No overtime tier (Q1).
+    totalHours: Math.round((totalMinutes / 60) * 10) / 10,
+    entries: dtos,
+  };
+}
+
+/** True if [start, end) overlaps another entry of the worker. Open entries extend to infinity. */
+async function assertNoOverlap(workerId: string | Types.ObjectId, start: Date, end: Date | null, exceptId?: string) {
+  const clash = await TimeEntry.exists({
+    workerId,
+    voidedAt: null,
+    ...(exceptId ? { _id: { $ne: exceptId } } : {}),
+    startedAt: end ? { $lt: end } : { $exists: true },
+    $or: [{ endedAt: null }, { endedAt: { $gt: start } }],
+  });
+  if (clash) throw AppError.conflict('This overlaps another time entry for that worker');
+}
+
+function assertTimes(start: Date, end: Date | null) {
+  const now = Date.now() + 60_000;
+  if (start.getTime() > now || (end && end.getTime() > now)) throw AppError.badRequest('Times cannot be in the future');
+  if (end) {
+    if (end <= start) throw AppError.badRequest('End must be after start');
+    if (end.getTime() - start.getTime() > MAX_ENTRY_MS) throw AppError.badRequest('An entry cannot exceed 7 days');
+  }
+}
+
+async function loadRefs(refs: { workerId?: string; jobId?: string; workTypeId?: string }) {
+  const [worker, job, type] = await Promise.all([
+    refs.workerId ? User.findOne({ _id: refs.workerId, role: 'worker' }) : null,
+    refs.jobId ? Job.findById(refs.jobId) : null,
+    refs.workTypeId ? WorkType.findById(refs.workTypeId) : null,
+  ]);
+  if (refs.workerId && !worker) throw AppError.badRequest('Worker does not exist');
+  if (refs.jobId && !job) throw AppError.badRequest('Job does not exist');
+  if (refs.workTypeId && !type) throw AppError.badRequest('Work type does not exist');
+  return { worker, job, type };
+}
+
+async function one(id: string, tz: string) {
+  const doc = await TimeEntry.findById(id).lean();
+  if (!doc) throw AppError.notFound('Entry not found');
+  return (await toEntryDtos([doc as EntryLean], tz))[0]!;
+}
+
+export async function createEntry(
+  adminId: string,
+  input: { workerId: string; jobId: string; workTypeId: string; startedAt: string; endedAt: string; isTailgate: boolean; travelMinutes: number },
+) {
+  const tz = await getOrgTimezone();
+  const start = localToUtc(input.startedAt, tz);
+  const end = localToUtc(input.endedAt, tz);
+  assertTimes(start, end);
+  const { worker, job, type } = await loadRefs(input);
+  await assertNoOverlap(worker!._id, start, end);
+
+  const entry = await TimeEntry.create({
+    workerId: worker!._id,
+    jobId: job!._id,
+    workTypeId: type!._id,
+    zoneId: job!.zoneId,
+    startedAt: start,
+    endedAt: end,
+    isTailgate: input.isTailgate,
+    // Manual entries snapshot the worker's rate at the time of entry creation.
+    hourlyRateCentsSnapshot: worker!.hourlyRateCents ?? null,
+    travelMinutes: input.travelMinutes,
+  });
+  await TimeEntryAudit.create({
+    entryId: entry._id,
+    editedBy: adminId,
+    action: 'create',
+    changes: [
+      { field: 'worker', from: null, to: worker!.name },
+      { field: 'job', from: null, to: job!.name },
+      { field: 'workType', from: null, to: type!.name },
+      { field: 'startedAt', from: null, to: start.toISOString() },
+      { field: 'endedAt', from: null, to: end.toISOString() },
+    ],
+  });
+  emitToAdmins();
+  emitToUser(worker!.id);
+  return one(entry.id, tz);
+}
+
+export async function updateEntry(
+  adminId: string,
+  id: string,
+  patch: { jobId?: string; workTypeId?: string; startedAt?: string; endedAt?: string; isTailgate?: boolean; travelMinutes?: number; reason?: string },
+) {
+  const tz = await getOrgTimezone();
+  const entry = await TimeEntry.findOne({ _id: id, voidedAt: null });
+  if (!entry) throw AppError.notFound('Entry not found');
+  const prevUpdatedAt = (entry as unknown as { updatedAt: Date }).updatedAt;
+
+  const [oldJob, oldType] = await Promise.all([Job.findById(entry.jobId, 'name').lean(), WorkType.findById(entry.workTypeId, 'name').lean()]);
+  const { job, type } = await loadRefs({ jobId: patch.jobId, workTypeId: patch.workTypeId });
+
+  const changes: { field: string; from: string | null; to: string | null }[] = [];
+  const set: Record<string, unknown> = {};
+  const push = (field: string, from: string | null, to: string | null) => changes.push({ field, from, to });
+
+  if (job && job.id !== entry.jobId.toString()) {
+    push('job', oldJob?.name ?? '', job.name);
+    set.jobId = job._id;
+    set.zoneId = job.zoneId; // travelMinutes is NOT recalculated; the admin can set it explicitly
+  }
+  if (type && type.id !== entry.workTypeId.toString()) {
+    push('workType', oldType?.name ?? '', type.name);
+    set.workTypeId = type._id;
+  }
+
+  const start = patch.startedAt ? localToUtc(patch.startedAt, tz) : entry.startedAt;
+  const end = patch.endedAt ? localToUtc(patch.endedAt, tz) : entry.endedAt ?? null;
+  if (start.getTime() !== entry.startedAt.getTime()) {
+    push('startedAt', entry.startedAt.toISOString(), start.toISOString());
+    set.startedAt = start;
+  }
+  if ((end?.getTime() ?? null) !== (entry.endedAt?.getTime() ?? null)) {
+    push('endedAt', entry.endedAt?.toISOString() ?? null, end?.toISOString() ?? null);
+    set.endedAt = end;
+  }
+  if (patch.isTailgate !== undefined && patch.isTailgate !== entry.isTailgate) {
+    push('isTailgate', String(entry.isTailgate), String(patch.isTailgate));
+    set.isTailgate = patch.isTailgate;
+  }
+  if (patch.travelMinutes !== undefined && patch.travelMinutes !== entry.travelMinutes) {
+    push('travelMinutes', String(entry.travelMinutes), String(patch.travelMinutes));
+    set.travelMinutes = patch.travelMinutes;
+  }
+  if (changes.length === 0) throw AppError.badRequest('No changes');
+
+  assertTimes(start, end);
+  await assertNoOverlap(entry.workerId, start, end, id);
+  set.editedAt = new Date();
+
+  // Optimistic concurrency: refuse if the entry changed since we read it (e.g. the worker clocked out).
+  const updated = await TimeEntry.findOneAndUpdate({ _id: id, updatedAt: prevUpdatedAt }, { $set: set }, { new: true });
+  if (!updated) throw AppError.conflict('This entry was changed by someone else. Reload and try again.');
+  await TimeEntryAudit.create({ entryId: entry._id, editedBy: adminId, action: 'edit', changes, reason: patch.reason });
+  emitToAdmins();
+  emitToUser(entry.workerId.toString());
+  return one(id, tz);
+}
+
+export async function listAudit(entryId: string) {
+  if (!(await TimeEntry.exists({ _id: entryId }))) throw AppError.notFound('Entry not found');
+  const rows = await TimeEntryAudit.find({ entryId }).sort({ createdAt: -1 }).lean();
+  const editors = await User.find({ _id: { $in: [...new Set(rows.map((r) => r.editedBy.toString()))] } }, 'name').lean();
+  const names = new Map(editors.map((u) => [u._id.toString(), u.name]));
+  return rows.map((r) => ({
+    id: r._id.toString(),
+    action: r.action,
+    at: (r as unknown as { createdAt: Date }).createdAt.toISOString(),
+    editedBy: names.get(r.editedBy.toString()) ?? 'Unknown',
+    reason: r.reason ?? null,
+    changes: r.changes.map((c) => ({ field: c.field, from: c.from ?? null, to: c.to ?? null })),
+  }));
+}
