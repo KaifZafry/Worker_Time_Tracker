@@ -36,7 +36,7 @@ export function WorkerLayout() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-md flex-1 px-4 py-6">
+      <main className="mx-auto flex w-full max-w-md flex-1 flex-col px-4 py-6">
         <Outlet />
       </main>
 

@@ -115,9 +115,9 @@ function ActiveView({ status }: { status: ClockStatus }) {
   };
 
   return (
-    <div className="flex flex-col items-center pt-6 text-center">
+    <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
       <p className="text-xs font-semibold uppercase tracking-wide text-emerald-400">Working</p>
-      <p className="mt-2 font-mono text-4xl font-bold tabular-nums" aria-live="off">{formatElapsed(elapsed)}</p>
+      <p className="mt-3 font-mono text-5xl font-bold tabular-nums" aria-live="off">{formatElapsed(elapsed)}</p>
       <p className="mt-3 text-sm font-semibold">{active.job.name}</p>
       <p className="text-xs text-worker-muted">
         {active.workType.name}{active.isTailgate ? ' · Tailgate' : ''}
@@ -149,9 +149,9 @@ export function ClockPage() {
   const [step, setStep] = useState<'home' | 'job' | 'type'>('home');
   const [job, setJob] = useState<PickerJob | null>(null);
 
-  if (status.isLoading) return <p className="pt-20 text-center text-xs text-worker-muted">Loading…</p>;
+  if (status.isLoading) return <p className="my-auto text-center text-xs text-worker-muted">Loading…</p>;
   if (status.isError || !status.data) {
-    return <p role="alert" className="pt-20 text-center text-xs text-red-400">Could not load your clock status. {errMsg(status.error)}</p>;
+    return <p role="alert" className="my-auto text-center text-xs text-red-400">Could not load your clock status. {errMsg(status.error)}</p>;
   }
   if (status.data.active) return <ActiveView status={status.data} />;
 
@@ -168,7 +168,7 @@ export function ClockPage() {
 
   const s = status.data.sick;
   return (
-    <div className="flex flex-col items-center pt-10 text-center">
+    <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
       <p className="text-xs text-worker-muted">Ready to start?</p>
       <button onClick={() => { clockIn.reset(); setStep('job'); }}
         className="mt-4 flex h-36 w-36 items-center justify-center rounded-full bg-white text-base font-bold text-slate-900 shadow-lg active:scale-95">

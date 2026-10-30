@@ -1,6 +1,6 @@
-import { Briefcase, FileText, LayoutDashboard, Moon, Settings, Sun, type LucideIcon } from 'lucide-react';
+import { Briefcase, FileText, LayoutDashboard, Menu, Moon, Settings, Sun, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { useRealtime } from '../lib/realtime';
 
@@ -42,12 +42,37 @@ export function AdminLayout() {
     navigate('/login', { replace: true });
   };
 
+  const [open, setOpen] = useState(false);
+  const { pathname } = useLocation();
+  useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [open]);
+
   return (
-    <div className="flex min-h-screen bg-page dark:bg-slate-900">
-      <aside className="sticky top-0 flex h-screen w-44 shrink-0 flex-col bg-sidebar px-2 py-4 text-slate-300 sm:w-52">
-        <div className="px-3 pb-4">
-          <div className="text-base font-bold leading-none text-white">WSN</div>
-          <div className="mt-1 text-[11px] text-slate-500">TimeTracker</div>
+    <div className="flex min-h-[100dvh] bg-page dark:bg-slate-900">
+      {open && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setOpen(false)} aria-hidden />}
+      <aside
+        id="admin-sidebar"
+        className={`fixed inset-y-0 left-0 z-40 flex h-[100dvh] w-64 shrink-0 flex-col overflow-y-auto bg-sidebar px-2 py-4 text-slate-300 transition-transform duration-200 md:sticky md:top-0 md:w-52 md:translate-x-0 ${
+          open ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex items-start justify-between px-3 pb-4">
+          <div>
+            <div className="text-base font-bold leading-none text-white">WSN</div>
+            <div className="mt-1 text-[11px] text-slate-500">TimeTracker</div>
+          </div>
+          <button onClick={() => setOpen(false)} aria-label="Close menu" className="rounded p-1 text-slate-400 hover:text-white md:hidden">
+            <X size={18} />
+          </button>
         </div>
         <nav className="space-y-1">
           {NAV.map(({ to, label, icon: Icon, end }) => (
@@ -56,7 +81,7 @@ export function AdminLayout() {
               to={to}
               end={end}
               className={({ isActive }) =>
-                `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors md:py-2 ${
                   isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
                 }`
               }
@@ -66,7 +91,7 @@ export function AdminLayout() {
             </NavLink>
           ))}
         </nav>
-        <div className="mt-auto space-y-3 px-3 text-xs">
+        <div className="mt-auto space-y-3 px-3 pt-4 text-xs">
           <button onClick={toggleDark} className="flex items-center gap-2 text-slate-500 hover:text-slate-300">
             {dark ? <Sun size={14} /> : <Moon size={14} />}
             {dark ? 'Light mode' : 'Dark mode'}
@@ -79,9 +104,23 @@ export function AdminLayout() {
           </div>
         </div>
       </aside>
-      <main className="min-w-0 flex-1 p-4 sm:p-6">
-        <Outlet />
-      </main>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-200 bg-page/95 px-4 py-3 backdrop-blur md:hidden dark:border-white/10 dark:bg-slate-900/95">
+          <button
+            onClick={() => setOpen(true)}
+            aria-label="Open menu"
+            aria-expanded={open}
+            aria-controls="admin-sidebar"
+            className="rounded-lg p-1.5 text-slate-700 hover:bg-slate-200 dark:text-slate-200 dark:hover:bg-white/10"
+          >
+            <Menu size={20} />
+          </button>
+          <span className="text-sm font-bold text-slate-900 dark:text-white">WSN TimeTracker</span>
+        </header>
+        <main className="min-w-0 flex-1 p-4 sm:p-6">
+          <Outlet />
+        </main>
+      </div>
     </div>
   );
 }
