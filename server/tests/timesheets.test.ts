@@ -93,6 +93,24 @@ describe('admin timesheet list', () => {
     expect((await admin.get('/api/admin/timesheets?from=nope')).status).toBe(400);
   });
 
+  it('paginates newest first while count and totalHours cover the whole filter', async () => {
+    // Seven one-hour entries on separate days (22nd to 28th) plus one still running.
+    for (let d = 22; d <= 28; d++) await insert(ids.w1, ids.jobA, `2026-10-${d}`, '08:00', '09:00');
+    await insert(ids.w2, ids.jobA, '2026-10-29', '09:00', null);
+    const q = (extra: string) => admin.get(`/api/admin/timesheets?from=2026-10-18&to=2026-10-31&workerId=${ids.w1}${extra}`);
+
+    const p1 = await q('&pageSize=3');
+    expect(p1.body).toMatchObject({ count: 7, totalHours: 7, page: 1, pageSize: 3, totalPages: 3 });
+    expect(p1.body.entries.map((e: { startedLocal: string }) => e.startedLocal.slice(8, 10))).toEqual(['28', '27', '26']);
+    const p3 = await q('&pageSize=3&page=3');
+    expect(p3.body.entries.map((e: { startedLocal: string }) => e.startedLocal.slice(8, 10))).toEqual(['22']);
+    expect((await q('&pageSize=3&page=9')).body.entries).toEqual([]);
+
+    expect((await q('')).body.pageSize).toBe(50); // default page size
+    expect((await q('&pageSize=500')).status).toBe(400);
+    expect((await q('&page=0')).status).toBe(400);
+  });
+
   it('defaults to the last 14 days and is admin-only', async () => {
     const res = await admin.get('/api/admin/timesheets');
     expect(res.body.range.from < res.body.range.to).toBe(true);

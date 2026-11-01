@@ -13,7 +13,8 @@ export const timesheetQuerySchema = z.object({
   from: dateOnly.optional(),
   to: dateOnly.optional(),
   edited: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
-  limit: z.coerce.number().int().min(1).max(5000).optional(),
+  page: z.coerce.number().int().min(1).max(100_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
 export const reportQuerySchema = z.object({
   type: z.enum(['job', 'timecard', 'entries']),

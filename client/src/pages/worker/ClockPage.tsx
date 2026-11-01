@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError } from '../../lib/api';
+import { haptic } from '../../lib/haptics';
 import { useElapsed } from '../../lib/useElapsed';
 import {
   useClockIn, useClockOut, useClockStatus, useDiscardSession, usePickerJobs, usePickerTypes, useRecordSickDay,
@@ -11,7 +12,7 @@ const cardBtn =
   'w-full rounded-lg border border-worker-line bg-worker-card px-3.5 py-3 text-left text-sm font-semibold text-white hover:border-slate-500 active:bg-slate-800';
 
 const pad = (n: number) => String(n).padStart(2, '0');
-function formatElapsed(ms: number) {
+export function formatElapsed(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
 }
@@ -100,18 +101,49 @@ function ShortEntryDialog({ minutes, minimum, onKeep, onDiscard, busy, error }: 
   );
 }
 
+/** Guards against an accidental tap on the big Clock Out button, which stops the timer. */
+function ConfirmClockOutDialog({ elapsed, job, onConfirm, onCancel, busy }: {
+  elapsed: number; job: string; onConfirm: () => void; onCancel: () => void; busy: boolean;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center">
+      <div role="alertdialog" aria-modal="true" aria-label="Confirm clock out" className="w-full max-w-sm rounded-2xl border border-worker-line bg-worker-card p-5 text-center">
+        <h2 className="text-sm font-bold">Clock out?</h2>
+        <p className="mt-2 text-xs leading-relaxed text-worker-muted">
+          You have worked <span className="font-mono font-semibold text-white">{formatElapsed(elapsed)}</span> on {job}.
+        </p>
+        <div className="mt-4 space-y-2">
+          <button onClick={onConfirm} disabled={busy} autoFocus className="w-full rounded-lg bg-red-500 py-2.5 text-sm font-bold text-white disabled:opacity-60">
+            Clock Out
+          </button>
+          <button onClick={onCancel} className="w-full rounded-lg border border-worker-line py-2.5 text-sm font-semibold text-slate-300">
+            Keep working
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ActiveView({ status }: { status: ClockStatus }) {
   const active = status.active!;
   const clockOut = useClockOut();
   const discard = useDiscardSession();
   const [showShort, setShowShort] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const elapsed = useElapsed(active.startedAt, status.serverNow);
   const tooShort = elapsed < active.minimumMinutes * 60_000;
 
   const tryClockOut = () => {
     if (tooShort) return setShowShort(true);
+    setConfirming(true);
+  };
+  const confirmClockOut = () => {
     // If this device's clock disagreed with the server's, the server answers SHORT_ENTRY and we show the dialog.
-    clockOut.mutate(undefined, { onError: (e) => e instanceof ApiError && e.code === 'SHORT_ENTRY' && setShowShort(true) });
+    clockOut.mutate(undefined, {
+      onSuccess: () => haptic([40, 40, 40]),
+      onError: (e) => { setConfirming(false); if (e instanceof ApiError && e.code === 'SHORT_ENTRY') setShowShort(true); },
+    });
   };
 
   return (
@@ -131,6 +163,10 @@ function ActiveView({ status }: { status: ClockStatus }) {
       <Link to="/worker/incident" className="mt-8 text-xs text-worker-muted underline-offset-2 hover:text-white hover:underline">
         Report an incident
       </Link>
+      {confirming && !showShort && (
+        <ConfirmClockOutDialog elapsed={elapsed} job={active.job.name} busy={clockOut.isPending}
+          onConfirm={confirmClockOut} onCancel={() => setConfirming(false)} />
+      )}
       {showShort && (
         <ShortEntryDialog
           minutes={Math.floor(elapsed / 60_000)} minimum={active.minimumMinutes} busy={discard.isPending}
@@ -162,7 +198,7 @@ export function ClockPage() {
     return (
       <TypeStep busy={clockIn.isPending} error={errMsg(clockIn.error)} onBack={() => setStep('job')}
         onStart={(workTypeId, isTailgate) =>
-          clockIn.mutate({ jobId: job.id, workTypeId, isTailgate }, { onSuccess: () => setStep('home') })} />
+          clockIn.mutate({ jobId: job.id, workTypeId, isTailgate }, { onSuccess: () => { haptic(40); setStep('home'); } })} />
     );
   }
 

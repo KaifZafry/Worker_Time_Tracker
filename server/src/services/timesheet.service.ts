@@ -1,4 +1,4 @@
-import type { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { Job } from '../models/Job.js';
 import { TimeEntry } from '../models/TimeEntry.js';
 import { TimeEntryAudit } from '../models/TimeEntryAudit.js';
@@ -11,6 +11,7 @@ import { emitToAdmins, emitToUser } from './realtime.service.js';
 
 const MAX_ENTRY_MS = 7 * 24 * 3_600_000;
 const DEFAULT_RANGE_DAYS = 14;
+const DEFAULT_PAGE_SIZE = 50;
 
 export interface TimesheetFilters {
   workerId?: string;
@@ -19,7 +20,10 @@ export interface TimesheetFilters {
   from?: string; // YYYY-MM-DD, org timezone, inclusive
   to?: string; // YYYY-MM-DD, org timezone, inclusive
   edited?: boolean;
+  /** Internal: return one unpaged batch of at most this many entries (used by the report builders). */
   limit?: number;
+  page?: number; // 1-based
+  pageSize?: number;
 }
 
 type EntryLean = {
@@ -75,6 +79,11 @@ function resolveRange(f: TimesheetFilters, tz: string) {
   return { from, to, start: dayStartOf(from, tz), end: dayStartOf(shiftDate(to, 1), tz) };
 }
 
+/**
+ * Filtered entries for the admin Timesheets screen and the report builders.
+ * - With `limit` (internal, used by reports): one unpaged batch of up to `limit` entries.
+ * - Otherwise: one page (`page`, `pageSize`). `count` and `totalHours` always cover the whole filter, not just the page.
+ */
 export async function queryTimesheet(f: TimesheetFilters) {
   const tz = await getOrgTimezone();
   const range = resolveRange(f, tz);
@@ -84,15 +93,51 @@ export async function queryTimesheet(f: TimesheetFilters) {
   if (f.workTypeId) filter.workTypeId = f.workTypeId;
   if (f.edited) filter.editedAt = { $ne: null };
 
-  const entries = (await TimeEntry.find(filter).sort({ startedAt: -1 }).limit(f.limit ?? 1000).lean()) as EntryLean[];
+  const unpaged = f.limit != null;
+  const pageSize = f.pageSize ?? DEFAULT_PAGE_SIZE;
+  const page = Math.max(1, f.page ?? 1);
+
+  // Mongoose casts string ids in find() but not in aggregate(), so cast explicitly for the totals.
+  const matchStage = { ...filter } as Record<string, unknown>;
+  for (const k of ['workerId', 'jobId', 'workTypeId'] as const) if (filter[k]) matchStage[k] = new Types.ObjectId(filter[k] as string);
+
+  const [entries, totals] = await Promise.all([
+    TimeEntry.find(filter)
+      .sort({ startedAt: -1, _id: -1 })
+      .skip(unpaged ? 0 : (page - 1) * pageSize)
+      .limit(unpaged ? f.limit! : pageSize)
+      .lean() as Promise<EntryLean[]>,
+    TimeEntry.aggregate<{ _id: null; count: number; minutes: number }>([
+      { $match: matchStage },
+      {
+        $group: {
+          _id: null,
+          count: { $sum: 1 },
+          // Per-entry rounding to whole minutes (floor(x + 0.5) = Math.round), matching the per-entry display.
+          minutes: {
+            $sum: {
+              $cond: [
+                { $eq: ['$endedAt', null] },
+                0,
+                { $floor: { $add: [{ $divide: [{ $subtract: ['$endedAt', '$startedAt'] }, 60_000] }, 0.5] } },
+              ],
+            },
+          },
+        },
+      },
+    ]),
+  ]);
   const dtos = await toEntryDtos(entries, tz);
-  const totalMinutes = dtos.reduce((s, e) => s + (e.minutes ?? 0), 0);
+  const total = totals[0] ?? { count: 0, minutes: 0 };
   return {
     timezone: tz,
     range: { from: range.from, to: range.to },
-    count: dtos.length,
+    count: total.count,
+    page: unpaged ? 1 : page,
+    pageSize: unpaged ? dtos.length : pageSize,
+    totalPages: unpaged ? 1 : Math.max(1, Math.ceil(total.count / pageSize)),
     // Labour only (finished entries); travel is reported per entry. No overtime tier (Q1).
-    totalHours: Math.round((totalMinutes / 60) * 10) / 10,
+    totalHours: Math.round((total.minutes / 60) * 10) / 10,
     entries: dtos,
   };
 }

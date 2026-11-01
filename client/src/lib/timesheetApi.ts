@@ -19,8 +19,11 @@ export interface Entry {
 export interface TimesheetResult {
   timezone: string;
   range: { from: string; to: string };
-  count: number;
-  totalHours: number;
+  count: number; // matching entries across all pages
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  totalHours: number; // across all pages
   entries: Entry[];
 }
 export interface TimesheetFilters {
@@ -40,17 +43,18 @@ export interface AuditRow {
   changes: { field: string; from: string | null; to: string | null }[];
 }
 
-export function filtersToQuery(f: TimesheetFilters): string {
+export function filtersToQuery(f: TimesheetFilters, page = 1): string {
   const p = new URLSearchParams();
   (['workerId', 'jobId', 'workTypeId', 'from', 'to'] as const).forEach((k) => f[k] && p.set(k, f[k]));
   if (f.edited) p.set('edited', 'true');
+  if (page > 1) p.set('page', String(page));
   return p.toString();
 }
 
-export const useTimesheet = (f: TimesheetFilters) =>
+export const useTimesheet = (f: TimesheetFilters, page = 1) =>
   useQuery({
-    queryKey: ['admin', 'timesheets', f],
-    queryFn: () => api<TimesheetResult>(`/admin/timesheets?${filtersToQuery(f)}`),
+    queryKey: ['admin', 'timesheets', f, page],
+    queryFn: () => api<TimesheetResult>(`/admin/timesheets?${filtersToQuery(f, page)}`),
     placeholderData: (prev) => prev,
   });
 

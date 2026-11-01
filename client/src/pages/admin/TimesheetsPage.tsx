@@ -140,7 +140,7 @@ function EntryRow({ e, tz, onEdit }: { e: Entry; tz: string; onEdit: () => void 
   const [open, setOpen] = useState(false);
   return (
     <div className="border-b border-slate-300/70">
-      <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between gap-3 py-3 text-left">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center justify-between gap-3 py-3 text-left">
         <div className="min-w-0">
           <div className="truncate text-xs">
             <span className="font-semibold text-slate-900">{e.worker.name}</span>
@@ -176,10 +176,13 @@ function EntryRow({ e, tz, onEdit }: { e: Entry; tz: string; onEdit: () => void 
 }
 
 export function TimesheetsPage() {
-  const [f, setF] = useState<TimesheetFilters>({ workerId: '', jobId: '', workTypeId: '', from: '', to: '', edited: false });
+  const [f, setFilters] = useState<TimesheetFilters>({ workerId: '', jobId: '', workTypeId: '', from: '', to: '', edited: false });
+  const [page, setPage] = useState(1);
+  // Any filter change goes back to the first page.
+  const setF = (next: TimesheetFilters) => { setFilters(next); setPage(1); };
   const [form, setForm] = useState<{ entry?: Entry } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
-  const data = useTimesheet(f);
+  const data = useTimesheet(f, page);
   const workers = useWorkers();
   const jobs = useJobs('all', '');
   const types = useWorkTypes();
@@ -239,15 +242,15 @@ export function TimesheetsPage() {
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <select value={f.workerId} onChange={(e) => setF({ ...f, workerId: e.target.value })} className={selectCls}>
+        <select value={f.workerId} onChange={(e) => setF({ ...f, workerId: e.target.value })} className={selectCls} aria-label="Filter by worker">
           <option value="">All workers</option>
           {workers.data?.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
         </select>
-        <select value={f.jobId} onChange={(e) => setF({ ...f, jobId: e.target.value })} className={selectCls}>
+        <select value={f.jobId} onChange={(e) => setF({ ...f, jobId: e.target.value })} className={selectCls} aria-label="Filter by job">
           <option value="">All jobs</option>
           {jobs.data?.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}
         </select>
-        <select value={f.workTypeId} onChange={(e) => setF({ ...f, workTypeId: e.target.value })} className={selectCls}>
+        <select value={f.workTypeId} onChange={(e) => setF({ ...f, workTypeId: e.target.value })} className={selectCls} aria-label="Filter by work type">
           <option value="">All types</option>
           {types.data?.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
@@ -266,6 +269,15 @@ export function TimesheetsPage() {
           </div>
           {data.data!.entries.length === 0 && <p className="py-8 text-center text-xs text-slate-400">No entries in this range.</p>}
           {data.data!.entries.map((e) => <EntryRow key={e.id} e={e} tz={tz} onEdit={() => setForm({ entry: e })} />)}
+          {data.data!.totalPages > 1 && (
+            <nav aria-label="Pagination" className="flex items-center justify-between py-4 text-xs text-slate-500">
+              <button disabled={page <= 1} onClick={() => setPage(page - 1)}
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium disabled:opacity-40">Previous</button>
+              <span aria-live="polite">Page {data.data!.page} of {data.data!.totalPages}</span>
+              <button disabled={page >= data.data!.totalPages} onClick={() => setPage(page + 1)}
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium disabled:opacity-40">Next</button>
+            </nav>
+          )}
         </>
       )}
       {form && <EntryForm key={form.entry?.id ?? 'new'} entry={form.entry} timezone={tz} onClose={() => setForm(null)} />}

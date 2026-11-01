@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { ApiError } from '../lib/api';
 
 export const inputCls =
@@ -39,10 +39,25 @@ export function ErrorText({ error }: { error: unknown }) {
 }
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Callers pass a fresh closure every render; a ref keeps the effect (and the focus move) to once per open.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    // Move focus into the dialog, close on Escape, and hand focus back to whatever opened it.
+    const opener = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeRef.current();
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      opener?.focus?.();
+    };
+  }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-sm" onMouseDown={onClose}>
-      <div role="dialog" aria-label={title} onMouseDown={(e) => e.stopPropagation()}
-        className={`w-full ${wide ? 'max-w-md' : 'max-w-sm'} space-y-3 rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-800`}>
+      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}
+        className={`w-full ${wide ? 'max-w-md' : 'max-w-sm'} space-y-3 rounded-2xl bg-white p-5 shadow-xl outline-none dark:bg-slate-800`}>
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold">{title}</h2>
           <button onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-slate-600"><X size={14} /></button>

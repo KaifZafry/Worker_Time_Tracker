@@ -22,6 +22,7 @@ Built with the MERN stack in TypeScript. Time is stored authoritatively on the s
 - [API](#api)
 - [Roadmap](#roadmap)
 - [Open requirements](#open-requirements)
+- [Backups](docs/BACKUPS.md)
 
 ## Features
 
@@ -31,13 +32,14 @@ Built with the MERN stack in TypeScript. Time is stored authoritatively on the s
 - Unpaid **sick-day** recording against a yearly allowance
 - **Short-session rule**: a session under 15 minutes can't be saved; the worker keeps working or discards it (kept as a voided, audited record, never counted)
 - **Incident reports** with a description and up to 5 photos (compressed on the device before upload)
+- Confirmation before clocking out, and haptic feedback on supported phones
 - **History** with daily groupings, a this-week total and a rolling 14-day total
 
 **Admin app** (light theme, navy sidebar)
 - **Dashboard**: active workers, hours today / this week, attention alerts (open incidents, very short entries), incident reports with date range and photos, currently working with live timers, today's activity — updated live over Socket.IO
 - **Manage**: work types, workers (hourly rate, password reset, deactivate / activate, delete), zones with a symmetric travel-time matrix, statutory holidays (BC pre-fill)
 - **Jobs**: create / edit, active / completed lifecycle, search, per-job labour, travel and worker statistics
-- **Timesheets**: filter by worker, job, work type, date range and *Edited*; add and edit entries; per-entry audit history
+- **Timesheets**: filter by worker, job, work type, date range and *Edited*; paged (50 per page) with totals across the whole filter; add and edit entries; per-entry audit history
 - **Reports** (CSV and Excel): a **Job report** (hours and travel per worker), a **Worker Time Card** (weekly blocks, daily overtime, stat holidays, unpaid sick days and a pay stub) and a **Detailed entries** export
 
 ## Tech stack
@@ -134,6 +136,7 @@ Generate a secret with `node -e "console.log(require('crypto').randomBytes(48).t
 | `server` | `npm test` | Run the integration test suite |
 | `client` | `npm run dev` | Start Vite dev server |
 | `client` | `npm run build` | Type-check and build for production |
+| `client` | `npm test` | Run the component tests |
 
 ## Testing
 
@@ -141,9 +144,13 @@ Generate a secret with `node -e "console.log(require('crypto').randomBytes(48).t
 cd server && npm test
 ```
 
-The suite (85 tests) runs against an in-memory MongoDB (downloaded on first run), so no database setup is needed. It covers authentication and role enforcement, master-data CRUD, the one-active-session guarantee under concurrent requests, travel and sick-day rules, the short-session rule, timezone and DST handling, timesheet editing with audit, report generation (including the reference time card reproduced to the cent), incident upload validation, the dashboard, and Socket.IO authentication and event delivery.
+The suite (86 tests) runs against an in-memory MongoDB (downloaded on first run), so no database setup is needed. It covers authentication and role enforcement, master-data CRUD, the one-active-session guarantee under concurrent requests, travel and sick-day rules, the short-session rule, timezone and DST handling, timesheet editing with audit, report generation (including the reference time card reproduced to the cent), incident upload validation, the dashboard, and Socket.IO authentication and event delivery.
 
-The client currently has no automated tests; it is verified by type-checking and building.
+```bash
+cd client && npm test
+```
+
+The client suite (Vitest, Testing Library, jsdom; 13 tests) runs against a mocked `fetch`. It covers the clock flow end to end (job -> work type -> clock in, confirmed clock-out, the under-15-minute rule), the shared modal's focus and keyboard behaviour, and the formatting helpers. The client is also verified by type-checking and building.
 
 ## Architecture notes
 

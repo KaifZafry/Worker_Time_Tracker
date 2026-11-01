@@ -31,5 +31,8 @@ timeEntrySchema.index(
   { unique: true, partialFilterExpression: { endedAt: { $type: 'null' } }, name: 'one_active_entry_per_worker' },
 );
 timeEntrySchema.index({ workerId: 1, startedAt: -1 });
+// Admin timesheet list (date range, newest first) and per-job views.
+timeEntrySchema.index({ startedAt: -1 });
+timeEntrySchema.index({ jobId: 1, startedAt: -1 });
 
 export const TimeEntry = model('TimeEntry', timeEntrySchema);

@@ -59,7 +59,7 @@ Times in requests are wall-clock `YYYY-MM-DDTHH:mm` in the organization timezone
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | /admin/timesheets | filters: `workerId, jobId, workTypeId, from, to, edited=true, limit`. Default range: last 14 days. Returns `{timezone, range, count, totalHours, entries[]}`; `totalHours` is labour of finished entries only |
+| GET | /admin/timesheets | filters: `workerId, jobId, workTypeId, from, to, edited=true`; paging: `page` (1-based, default 1), `pageSize` (default 50, max 200). Default range: last 14 days. Newest first. Returns `{timezone, range, count, page, pageSize, totalPages, totalHours, entries[]}`; `count` and `totalHours` cover the whole filter across all pages (not just `entries`); `totalHours` is labour of finished entries only |
 | POST | /admin/timesheets | `{workerId, jobId, workTypeId, startedAt, endedAt, isTailgate?, travelMinutes?}`; rejects overlaps, future times, end <= start, > 7 days. Snapshots the worker's current rate. Writes an audit record |
 | PATCH | /admin/timesheets/:id | any of `jobId, workTypeId, startedAt, endedAt, isTailgate, travelMinutes, reason`; can close an open entry; 400 if nothing changed; 409 on overlap or concurrent change. Marks the entry Edited and writes field-level audit |
 | GET | /admin/timesheets/:id/audit | newest first: `{action, at, editedBy, reason, changes[{field,from,to}]}` |
