@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 
-export interface AttentionAlert { kind: 'short-entry' | 'incident'; refId: string; at: string; message: string }
+export interface AttentionAlert { kind: 'short-entry' | 'incident' | 'clock-in' | 'clock-out' | 'discarded' | 'long-running'; refId: string; at: string; message: string }
 export interface ActivityEntry { id: string; job: string; workType: string; startedAt: string; endedAt: string | null; minutes: number }
 export interface Dashboard {
   timezone: string;
@@ -53,6 +53,6 @@ function useAdminAction<V>(fn: (v: V) => Promise<unknown>) {
   return useMutation({ mutationFn: fn, onSuccess: () => qc.invalidateQueries({ queryKey: ['admin'] }) });
 }
 export const useDismissAlert = () =>
-  useAdminAction((refId: string) => api('/admin/alerts/dismiss', { method: 'POST', body: { kind: 'short-entry', refId } }));
+  useAdminAction((a: Pick<AttentionAlert, 'kind' | 'refId'>) => api('/admin/alerts/dismiss', { method: 'POST', body: { kind: a.kind, refId: a.refId } }));
 export const useAcknowledgeIncident = () =>
   useAdminAction((id: string) => api(`/admin/incidents/${id}/acknowledge`, { method: 'POST' }));

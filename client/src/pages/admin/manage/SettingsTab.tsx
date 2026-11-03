@@ -16,14 +16,14 @@ export function SettingsTab() {
     setDate('');
     setLabel('');
   };
-  const smallLabel = 'mb-1 block text-[11px] text-slate-400';
+  const smallLabel = 'mb-1 block text-[11px] text-slate-500';
 
   return (
     <div className={`${cardCls} p-5`}>
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Statutory holidays</h3>
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Statutory holidays</h3>
         <button onClick={() => prefill.mutate(new Date().getFullYear())} disabled={prefill.isPending}
-          className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50">
+          className="rounded-lg border border-slate-200 transition-colors px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50">
           Pre-fill BC Holidays
         </button>
       </div>
@@ -31,8 +31,8 @@ export function SettingsTab() {
         <ul>
           {holidays.data?.map((h) => (
             <li key={h.id} className="flex items-baseline justify-between border-b border-slate-300 py-2 text-sm">
-              <span><span className="font-medium">{h.label}</span> <span className="ml-1 font-mono text-[10px] text-slate-400">{h.date}</span></span>
-              <button onClick={() => remove.mutate(h.id)} className="text-xs text-slate-400 hover:text-red-500">Remove</button>
+              <span><span className="font-medium">{h.label}</span> <span className="ml-1 font-mono text-[10px] text-slate-500">{h.date}</span></span>
+              <button onClick={() => remove.mutate(h.id)} className="text-xs text-slate-500 hover:text-red-500">Remove</button>
             </li>
           ))}
         </ul>

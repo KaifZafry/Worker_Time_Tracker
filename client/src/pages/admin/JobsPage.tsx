@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { ErrorText, inputCls, Loading, Modal, primaryBtn } from '../../components/ui';
+import { Plus, Search } from 'lucide-react';
+import { Badge, cardHoverCls, EmptyState, ErrorText, inputCls, Loading, Modal, PageHeader, primaryBtn, secondaryBtn } from '../../components/ui';
 import { useZones } from '../../lib/adminApi';
 import {
   useCreateJob, useJobs, useSetJobStatus, useUpdateJob, type Job, type JobInput, type JobStatusFilter,
@@ -48,11 +49,11 @@ function NewJobForm({ onClose }: { onClose: () => void }) {
     onClose();
   };
   return (
-    <form onSubmit={submit} className="mb-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+    <form onSubmit={submit} className="mb-4 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
       <JobFields f={f} setF={setF} />
       <ErrorText error={create.error} />
       <div className="flex items-center justify-end gap-3">
-        <button type="button" onClick={onClose} className="text-sm text-slate-400">Cancel</button>
+        <button type="button" onClick={onClose} className="text-sm text-slate-500">Cancel</button>
         <button disabled={!valid(f) || create.isPending} className={primaryBtn}>Create Job</button>
       </div>
     </form>
@@ -76,7 +77,7 @@ function EditJobModal({ job, onClose }: { job: Job; onClose: () => void }) {
           onClick={async () => { await update.mutateAsync({ id: job.id, ...toInput(f) }); onClose(); }}>
           Save
         </button>
-        <button className="rounded-lg border border-slate-200 px-4 py-2 text-sm text-slate-600 hover:bg-slate-50"
+        <button className={secondaryBtn}
           onClick={async () => { await setStatus.mutateAsync({ id: job.id, status: done ? 'active' : 'completed' }); onClose(); }}>
           {done ? 'Reopen' : 'Mark completed'}
         </button>
@@ -87,8 +88,8 @@ function EditJobModal({ job, onClose }: { job: Job; onClose: () => void }) {
 
 const Stat = ({ value, label }: { value: string; label: string }) => (
   <div>
-    <div className="text-sm font-bold text-slate-900">{value}</div>
-    <div className="text-[9px] font-medium uppercase tracking-wide text-slate-300">{label}</div>
+    <div className="text-sm font-bold tabular-nums text-slate-800 dark:text-white">{value}</div>
+    <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500">{label}</div>
   </div>
 );
 
@@ -96,17 +97,15 @@ function JobCard({ job, onClick }: { job: Job; onClick: () => void }) {
   const subtitle = [job.zone.name, job.address].filter(Boolean).join(' · ');
   const done = job.status === 'completed';
   return (
-    <button onClick={onClick} className="rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-slate-300">
+    <button onClick={onClick} className={`${cardHoverCls} p-4 text-left`}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold text-slate-900">{job.name}</div>
-          <div className="truncate text-[11px] text-slate-400">{subtitle}</div>
+          <div className="truncate text-sm font-semibold text-slate-800 dark:text-white">{job.name}</div>
+          <div className="truncate text-[11px] text-slate-500">{subtitle}</div>
         </div>
-        <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-medium ${done ? 'bg-slate-100 text-slate-500' : 'bg-emerald-50 text-emerald-600'}`}>
-          {done ? 'Completed' : 'Active'}
-        </span>
+        <Badge tone={done ? 'neutral' : 'success'}>{done ? 'Completed' : 'Active'}</Badge>
       </div>
-      <div className="mt-3 grid grid-cols-4 gap-2">
+      <div className="mt-4 grid grid-cols-4 gap-2 border-t border-slate-100 pt-3 dark:border-white/5">
         <Stat value={`${job.stats.labourHours.toFixed(1)}h`} label="Labour" />
         <Stat value={`${job.stats.travelHours.toFixed(1)}h`} label="Travel" />
         <Stat value={String(job.stats.loads)} label="Loads" />
@@ -126,27 +125,32 @@ export function JobsPage() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-sm font-bold">Jobs</h1>
-        <button onClick={() => setCreating(true)} className={`${primaryBtn} !py-1.5 text-xs`}>+ New Job</button>
-      </div>
+      <PageHeader title="Jobs" subtitle="Track labour, travel and crew across every job site.">
+        <button onClick={() => setCreating(true)} className={`${primaryBtn} flex items-center gap-1.5 !py-2 text-xs`}><Plus size={14} />New Job</button>
+      </PageHeader>
       {creating && <NewJobForm onClose={() => setCreating(false)} />}
-      <div className="mb-4 flex items-center gap-2">
-        <div className="flex rounded-lg border border-slate-200 bg-white p-0.5">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="flex rounded-xl border border-slate-200 bg-white p-1 shadow-card dark:border-white/10 dark:bg-slate-800">
           {(['active', 'completed', 'all'] as const).map((s) => (
             <button key={s} onClick={() => setStatus(s)}
-              className={`rounded-md px-3 py-1 text-xs font-medium capitalize ${status === s ? 'bg-blue-600 text-white' : 'text-slate-500'}`}>
+              aria-pressed={status === s}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize transition-colors duration-150 ${status === s ? 'bg-blue-600 text-white shadow-card' : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'}`}>
               {s}
             </button>
           ))}
         </div>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search jobs..." className={`${inputCls} !w-48 !py-1.5 text-xs`} />
-        <span className="ml-auto text-[11px] text-slate-400">{count} {count === 1 ? 'job' : 'jobs'}</span>
+        <div className="relative">
+          <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search jobs..." aria-label="Search jobs" className={`${inputCls} !w-52 !py-2 !pl-8 text-xs`} />
+        </div>
+        <span className="ml-auto text-xs text-slate-500">{count} {count === 1 ? 'job' : 'jobs'}</span>
       </div>
       {jobs.isLoading ? <Loading /> : (
-        <div className="grid gap-3 lg:grid-cols-2">
-          {jobs.data?.map((j) => <JobCard key={j.id} job={j} onClick={() => setEditing(j)} />)}
-        </div>
+        jobs.data?.length === 0
+          ? <div className="rounded-2xl border border-slate-200 bg-white shadow-card dark:border-white/10 dark:bg-slate-800"><EmptyState title="No jobs found" hint="Adjust the filter or create a new job." /></div>
+          : <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+              {jobs.data?.map((j) => <JobCard key={j.id} job={j} onClick={() => setEditing(j)} />)}
+            </div>
       )}
       {editing && <EditJobModal key={editing.id} job={editing} onClose={() => setEditing(null)} />}
     </div>

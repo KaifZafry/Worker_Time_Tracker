@@ -3,5 +3,22 @@
 @tailwind utilities;
 
 html, body, #root { min-height: 100%; }
-body { @apply bg-page text-slate-900 antialiased; }
-html.dark body { @apply bg-slate-900 text-slate-100; }
+body { @apply bg-page text-slate-800 antialiased; font-feature-settings: 'cv11', 'ss01'; }
+html.dark body { @apply bg-slate-950 text-slate-100; }
+
+/* One consistent, visible keyboard focus ring across the app. */
+:focus-visible { outline: 2px solid #6662D9; outline-offset: 2px; border-radius: 6px; }
+html.dark :focus-visible { outline-color: #ABA6F2; }
+
+@keyframes shimmer { 100% { transform: translateX(100%); } }
+.skeleton { position: relative; overflow: hidden; @apply rounded-lg bg-slate-200/70 dark:bg-white/10; }
+.skeleton::after {
+  content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent);
+  animation: shimmer 1.4s infinite;
+}
+html.dark .skeleton::after { background: linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

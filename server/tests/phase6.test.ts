@@ -126,7 +126,7 @@ describe('very short entries (< 15 min)', () => {
     await clockIn();
     await worker.post('/api/worker/clock/discard');
     const dash = (await admin.get('/api/admin/dashboard')).body;
-    expect(dash.attention).toHaveLength(0);
+    expect(dash.attention).toMatchObject([{ kind: 'discarded', message: expect.stringContaining('discarded') }]);
     expect(dash.stats).toMatchObject({ activeNow: 0, workersToday: 0 });
     const add = await admin.post('/api/admin/timesheets').send({
       workerId: ids.w1, jobId: ids.job, workTypeId: ids.type, startedAt: '2026-10-20T08:00', endedAt: '2026-10-20T09:00',
@@ -223,18 +223,40 @@ describe('dashboard', () => {
       { workerId: ids.w1, jobId: ids.job, workTypeId: ids.type, zoneId: new mongoose.Types.ObjectId(), startedAt: ago(100), endedAt: ago(95) },
       { workerId: ids.w2, jobId: ids.job, workTypeId: ids.type, zoneId: new mongoose.Types.ObjectId(), startedAt: ago(100), endedAt: ago(60) },
     ]);
+    const shorts = (d: { attention: { kind: string }[] }) => d.attention.filter((a) => a.kind === 'short-entry');
     let d = (await admin.get('/api/admin/dashboard')).body;
-    expect(d.attention).toHaveLength(1);
-    expect(d.attention[0]).toMatchObject({ kind: 'short-entry', refId: short!.id });
-    expect(d.attention[0].message).toBe('Very short entry: Wayne — 0.1h');
+    expect(shorts(d)).toHaveLength(1);
+    expect(shorts(d)[0]).toMatchObject({ kind: 'short-entry', refId: short!.id });
+    expect((shorts(d)[0] as unknown as { message: string }).message).toBe('Very short entry: Wayne — 0.1h');
     expect(ok).toBeTruthy();
 
     expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'short-entry', refId: short!.id })).status).toBe(204);
     expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'short-entry', refId: short!.id })).status).toBe(204);
     d = (await admin.get('/api/admin/dashboard')).body;
-    expect(d.attention).toHaveLength(0);
+    expect(shorts(d)).toHaveLength(0);
     expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'short-entry', refId: new mongoose.Types.ObjectId().toString() })).status).toBe(404);
     expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'nope', refId: short!.id })).status).toBe(400);
+  });
+
+  it('alerts admins when workers clock in/out, and flags forgotten clock-outs', async () => {
+    await TimeEntry.create([
+      { workerId: ids.w1, jobId: ids.job, workTypeId: ids.type, zoneId: new mongoose.Types.ObjectId(), startedAt: ago(30), endedAt: null },
+      { workerId: ids.w2, jobId: ids.job, workTypeId: ids.type, zoneId: new mongoose.Types.ObjectId(), startedAt: ago(13 * 60), endedAt: null },
+    ]);
+    const kinds = async () => ((await admin.get('/api/admin/dashboard')).body.attention as { kind: string; refId: string; message: string }[]);
+    let a = await kinds();
+    const inn = a.find((x) => x.kind === 'clock-in' && x.message.startsWith('Wayne'))!;
+    expect(inn.message).toBe('Wayne clocked in — Alpha');
+    expect(a.find((x) => x.kind === 'long-running')!.message).toMatch(/^Kaiden still clocked in — Alpha for 13\.0h$/);
+
+    expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'clock-in', refId: inn.refId })).status).toBe(204);
+    a = await kinds();
+    expect(a.some((x) => x.kind === 'clock-in' && x.refId === inn.refId)).toBe(false);
+    expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'long-running', refId: inn.refId })).status).toBe(400);
+
+    await TimeEntry.updateOne({ _id: inn.refId }, { endedAt: new Date() });
+    a = await kinds();
+    expect(a.find((x) => x.kind === 'clock-out' && x.refId === inn.refId)!.message).toBe('Wayne clocked out — Alpha (0.5h)');
   });
 
   it('is admin-only', async () => {

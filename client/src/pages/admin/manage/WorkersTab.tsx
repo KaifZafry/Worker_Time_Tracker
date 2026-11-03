@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   useCreateWorker, useDeleteWorker, useResetPassword, useSetWorkerActive, useUpdateWorker, useWorkers, type Worker,
 } from '../../../lib/adminApi';
-import { Avatar, cardCls, ErrorText, FormCard, inputCls, Loading, Modal, primaryBtn, StatusDot } from '../../../components/ui';
+import { Avatar, cardHoverCls, ErrorText, FormCard, inputCls, Loading, Modal, primaryBtn, StatusDot } from '../../../components/ui';
 
 function NewWorkerForm({ onClose }: { onClose: () => void }) {
   const create = useCreateWorker();
@@ -21,7 +21,7 @@ function NewWorkerForm({ onClose }: { onClose: () => void }) {
         <ErrorText error={create.error} />
         <div className="flex items-center gap-3">
           <button disabled={!f.name.trim() || !f.email || f.password.length < 8 || create.isPending} className={primaryBtn}>Create Worker</button>
-          <button type="button" onClick={onClose} className="text-sm text-slate-400">Cancel</button>
+          <button type="button" onClick={onClose} className="text-sm text-slate-500">Cancel</button>
         </div>
       </form>
     </FormCard>
@@ -48,7 +48,7 @@ function EditWorkerModal({ worker, onClose }: { worker: Worker; onClose: () => v
     });
     onClose();
   };
-  const label = 'mb-1 block text-[11px] text-slate-400';
+  const label = 'mb-1 block text-[11px] text-slate-500';
 
   return (
     <Modal title="Edit Worker" onClose={onClose}>
@@ -65,7 +65,7 @@ function EditWorkerModal({ worker, onClose }: { worker: Worker; onClose: () => v
               onClick={async () => { await reset.mutateAsync({ id: worker.id, password: newPw }); setResetting(false); setNewPw(''); }}>
               Set password
             </button>
-            <button onClick={() => setResetting(false)} className="text-sm text-slate-400">Cancel</button>
+            <button onClick={() => setResetting(false)} className="text-sm text-slate-500">Cancel</button>
           </div>
         </div>
       ) : (
@@ -81,7 +81,7 @@ function EditWorkerModal({ worker, onClose }: { worker: Worker; onClose: () => v
           {worker.isActive ? 'Deactivate' : 'Activate'}
         </button>
         <button onClick={async () => { if (confirm(`Delete ${worker.name}? This cannot be undone.`)) { await del.mutateAsync(worker.id); onClose(); } }}
-          className="ml-auto text-sm text-slate-400 hover:text-red-500">Delete</button>
+          className="ml-auto text-sm text-slate-500 hover:text-red-500">Delete</button>
       </div>
     </Modal>
   );
@@ -97,14 +97,14 @@ export function WorkersTab({ showForm, closeForm }: { showForm: boolean; closeFo
       {workers.isLoading ? <Loading /> : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {workers.data?.map((w) => (
-            <button key={w.id} onClick={() => setEditing(w)} className={`${cardCls} flex items-center gap-3 px-4 py-3 text-left`}>
+            <button key={w.id} onClick={() => setEditing(w)} className={`${cardHoverCls} flex items-center gap-3 px-4 py-3 text-left`}>
               <Avatar name={w.name} muted={!w.isActive} />
               <div className="min-w-0">
-                <div className={`flex items-center gap-1.5 text-sm font-semibold ${w.isActive ? '' : 'text-slate-400'}`}>
+                <div className={`flex items-center gap-1.5 text-sm font-semibold ${w.isActive ? '' : 'text-slate-500'}`}>
                   {w.name}<StatusDot active={w.isActive} />
                 </div>
-                <div className="truncate text-[11px] text-slate-400">{w.email}</div>
-                <div className="truncate text-[11px] text-slate-400">
+                <div className="truncate text-[11px] text-slate-500">{w.email}</div>
+                <div className="truncate text-[11px] text-slate-500">
                   {[w.hourlyRate != null && `$${w.hourlyRate}/hr`, `Sick: ${w.sickDaysUsed}/${w.sickDaysAllowed}`].filter(Boolean).join(' · ')}
                 </div>
               </div>

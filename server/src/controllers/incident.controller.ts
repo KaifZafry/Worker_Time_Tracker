@@ -14,7 +14,7 @@ const rangeSchema = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
-const dismissSchema = z.object({ kind: z.literal('short-entry'), refId: objectIdSchema });
+const dismissSchema = z.object({ kind: z.enum(dashboard.DISMISSIBLE_KINDS), refId: objectIdSchema });
 
 const id = (req: Request) => parseId(req.params.id);
 
@@ -48,8 +48,8 @@ export const incidentCtrl = {
 export const dashboardCtrl = {
   get: asyncHandler(async (_req, res) => res.json(await dashboard.getDashboard())),
   dismissAlert: asyncHandler(async (req, res) => {
-    const { refId } = dismissSchema.parse(req.body);
-    await dashboard.dismissShortEntryAlert(req.user!.id, refId);
+    const { kind, refId } = dismissSchema.parse(req.body);
+    await dashboard.dismissAlert(req.user!.id, kind, refId);
     res.status(204).end();
   }),
 };

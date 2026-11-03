@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useCreateWorkType, useUpdateWorkType, useWorkTypes } from '../../../lib/adminApi';
-import { cardCls, ErrorText, FormCard, inputCls, Loading, primaryBtn, StatusDot } from '../../../components/ui';
+import { cardHoverCls, ErrorText, FormCard, inputCls, Loading, primaryBtn, StatusDot } from '../../../components/ui';
 
 export function TypesTab({ showForm, closeForm }: { showForm: boolean; closeForm: () => void }) {
   const types = useWorkTypes();
@@ -24,7 +24,7 @@ export function TypesTab({ showForm, closeForm }: { showForm: boolean; closeForm
             <ErrorText error={create.error} />
             <div className="flex items-center gap-3">
               <button disabled={!name.trim() || create.isPending} className={primaryBtn}>Add</button>
-              <button type="button" onClick={closeForm} className="text-sm text-slate-400">Cancel</button>
+              <button type="button" onClick={closeForm} className="text-sm text-slate-500">Cancel</button>
             </div>
           </form>
         </FormCard>
@@ -34,7 +34,7 @@ export function TypesTab({ showForm, closeForm }: { showForm: boolean; closeForm
           {types.data?.map((t) => (
             <button key={t.id} title={t.isActive ? 'Click to deactivate' : 'Click to activate'}
               onClick={() => update.mutate({ id: t.id, isActive: !t.isActive })}
-              className={`${cardCls} flex items-center justify-between px-4 py-3.5 text-left text-sm font-medium ${t.isActive ? '' : 'text-slate-400'}`}>
+              className={`${cardHoverCls} flex items-center justify-between px-4 py-3.5 text-left text-sm font-medium ${t.isActive ? '' : 'text-slate-500'}`}>
               {t.name}
               <StatusDot active={t.isActive} />
             </button>

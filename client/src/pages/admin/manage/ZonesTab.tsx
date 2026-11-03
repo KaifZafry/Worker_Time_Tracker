@@ -51,7 +51,7 @@ export function ZonesTab({ showForm, closeForm }: { showForm: boolean; closeForm
             <ErrorText error={create.error} />
             <div className="flex items-center gap-3">
               <button disabled={!name.trim() || create.isPending} className={primaryBtn}>Add Zone</button>
-              <button type="button" onClick={closeForm} className="text-sm text-slate-400">Cancel</button>
+              <button type="button" onClick={closeForm} className="text-sm text-slate-500">Cancel</button>
             </div>
           </form>
         </FormCard>
@@ -63,14 +63,14 @@ export function ZonesTab({ showForm, closeForm }: { showForm: boolean; closeForm
           </div>
           {list.length > 1 && (
             <div className="mt-6">
-              <h3 className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Travel times (minutes)</h3>
+              <h3 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Travel times (minutes)</h3>
               <ErrorText error={setTravel.error} />
               <div className="overflow-x-auto">
                 <table className="border-separate border-spacing-y-0.5 text-xs">
                   <thead>
                     <tr>
                       <th />
-                      {list.map((z) => <th key={z.id} className="max-w-[5rem] truncate px-1 pb-1 text-center font-medium text-slate-400" title={z.name}>{z.name}</th>)}
+                      {list.map((z) => <th key={z.id} className="max-w-[5rem] truncate px-1 pb-1 text-center font-medium text-slate-500" title={z.name}>{z.name}</th>)}
                     </tr>
                   </thead>
                   <tbody>

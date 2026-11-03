@@ -11,6 +11,12 @@ import { getOrgTimezone } from './org.service.js';
 import { emitToAdmins } from './realtime.service.js';
 
 const ALERT_WINDOW_DAYS = 7;
+/** A session still open after this long is almost certainly a forgotten clock-out. */
+const LONG_SESSION_HOURS = 12;
+
+/** Alert kinds an admin can dismiss (incidents are acknowledged; long-running clears when clocked out). */
+export const DISMISSIBLE_KINDS = ['short-entry', 'clock-in', 'clock-out', 'discarded'] as const;
+export type DismissibleKind = (typeof DISMISSIBLE_KINDS)[number];
 
 /** Minutes worked; a still-running entry counts up to `now` (the dashboard is a live view). */
 const minutesOf = (e: { startedAt: Date; endedAt?: Date | null }, now: Date) =>
@@ -39,6 +45,54 @@ async function shortEntryAlerts(now: Date, tz: string) {
     at: e.startedAt.toISOString(),
     message: `Very short entry: ${names.get(e.workerId.toString()) ?? 'Unknown'} — ${(minutesOf(e, now) / 60).toFixed(1)}h`,
   }));
+}
+
+/**
+ * Today's clock events, derived from the entries themselves: started (still working), finished,
+ * discarded, plus open sessions running suspiciously long. Dismissing is global, like short entries.
+ */
+async function activityAlerts(now: Date, dayStart: Date) {
+  const entries = await TimeEntry.find({
+    $or: [{ startedAt: { $gte: dayStart } }, { endedAt: { $gte: dayStart } }, { endedAt: null, voidedAt: null }],
+  }).lean();
+  const shortMs = env.SHORT_ENTRY_MINUTES * 60_000;
+  type Candidate = { kind: DismissibleKind | 'long-running'; e: (typeof entries)[number]; at: Date; verb: string };
+  const candidates = entries.flatMap((e): Candidate[] => {
+    if (e.voidedAt) return e.voidedAt >= dayStart ? [{ kind: 'discarded' as const, e, at: e.voidedAt, verb: 'discarded a short session' }] : [];
+    if (!e.endedAt) {
+      const out: Candidate[] = [];
+      if (e.startedAt >= dayStart) out.push({ kind: 'clock-in' as const, e, at: e.startedAt, verb: 'clocked in' });
+      if (now.getTime() - e.startedAt.getTime() >= LONG_SESSION_HOURS * 3_600_000) out.push({ kind: 'long-running' as const, e, at: e.startedAt, verb: 'still clocked in' });
+      return out;
+    }
+    // Sessions under the minimum already show as "Very short entry".
+    if (e.endedAt >= dayStart && e.endedAt.getTime() - e.startedAt.getTime() >= shortMs) return [{ kind: 'clock-out' as const, e, at: e.endedAt, verb: 'clocked out' }];
+    return [];
+  });
+  if (candidates.length === 0) return [];
+
+  const dismissable = candidates.filter((c) => c.kind !== 'long-running');
+  const [dismissed, users, jobs] = await Promise.all([
+    AlertDismissal.find({ kind: { $in: DISMISSIBLE_KINDS }, refId: { $in: dismissable.map((c) => c.e._id) } }, 'kind refId').lean(),
+    User.find({ _id: { $in: candidates.map((c) => c.e.workerId) } }, 'name').lean(),
+    Job.find({ _id: { $in: candidates.map((c) => c.e.jobId) } }, 'name').lean(),
+  ]);
+  const done = new Set(dismissed.map((d) => `${d.kind}:${d.refId}`));
+  const uName = new Map(users.map((u) => [u._id.toString(), u.name]));
+  const jName = new Map(jobs.map((j) => [j._id.toString(), j.name]));
+  return candidates
+    .filter((c) => c.kind === 'long-running' || !done.has(`${c.kind}:${c.e._id}`))
+    .map((c) => {
+      const who = uName.get(c.e.workerId.toString()) ?? 'Unknown';
+      const job = jName.get(c.e.jobId.toString());
+      const length = c.kind === 'clock-out' ? ` (${(minutesOf(c.e, now) / 60).toFixed(1)}h)` : c.kind === 'long-running' ? ` for ${(minutesOf(c.e, now) / 60).toFixed(1)}h` : '';
+      return {
+        kind: c.kind,
+        refId: c.e._id.toString(),
+        at: c.at.toISOString(),
+        message: `${who} ${c.verb}${job ? ` — ${job}` : ''}${length}`,
+      };
+    });
 }
 
 async function incidentAlerts() {
@@ -76,7 +130,7 @@ export async function getDashboard() {
     User.find({ _id: { $in: ids<string>(all, 'workerId') } }, 'name').lean(),
     Job.find({ _id: { $in: ids<string>(all, 'jobId') } }, 'name').lean(),
     WorkType.find({ _id: { $in: ids<string>(all, 'workTypeId') } }, 'name').lean(),
-    Promise.all([incidentAlerts(), shortEntryAlerts(now, tz)]),
+    Promise.all([incidentAlerts(), shortEntryAlerts(now, tz), activityAlerts(now, dayStart)]),
   ]);
   const uName = new Map(users.map((u) => [u._id.toString(), u.name]));
   const jName = new Map(jobs.map((j) => [j._id.toString(), j.name]));
@@ -125,8 +179,8 @@ export async function getDashboard() {
   };
 }
 
-export async function dismissShortEntryAlert(adminId: string, entryId: string) {
+export async function dismissAlert(adminId: string, kind: DismissibleKind, entryId: string) {
   if (!(await TimeEntry.exists({ _id: entryId }))) throw AppError.notFound('Entry not found');
-  await AlertDismissal.updateOne({ kind: 'short-entry', refId: entryId }, { $setOnInsert: { dismissedBy: adminId } }, { upsert: true });
+  await AlertDismissal.updateOne({ kind, refId: entryId }, { $setOnInsert: { dismissedBy: adminId } }, { upsert: true });
   emitToAdmins();
 }

@@ -109,9 +109,9 @@ Derived from the reference time card and verified to reproduce it exactly (`serv
 | Method | Path | Notes |
 |--------|------|-------|
 | GET | /admin/dashboard | `{timezone, serverNow, today, stats{activeNow, workersToday, hoursToday, hoursWeek}, attention[], currentlyWorking[], activity[], entryCountToday}`. Hours include still-running entries up to now; the week starts Monday |
-| POST | /admin/alerts/dismiss | `{kind:"short-entry", refId}`; global (all admins); 204 |
+| POST | /admin/alerts/dismiss | `{kind:"short-entry"|"clock-in"|"clock-out"|"discarded", refId}` (refId = entry id); global (all admins); 204 |
 
-`attention[]` = open incidents + finished, non-voided entries under the minimum from the last 7 days that nobody dismissed. Each item: `{kind, refId, at, message}`. Incident alerts clear when acknowledged.
+`attention[]` = open incidents + today's clock-in (still working), clock-out and discarded-session events, open sessions running over 12 h (`long-running`, clears on clock-out, not dismissable) + finished, non-voided entries under the minimum from the last 7 days that nobody dismissed. Each item: `{kind, refId, at, message}`. Incident alerts clear when acknowledged.
 
 ### Realtime (Socket.IO, same origin, path `/socket.io`)
 Authenticated with the same session cookie (unauthenticated or revoked sessions are rejected). Events carry **no data**, only a signal to refetch:
