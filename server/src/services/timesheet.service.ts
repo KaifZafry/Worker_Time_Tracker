@@ -4,10 +4,14 @@ import { TimeEntry } from '../models/TimeEntry.js';
 import { TimeEntryAudit } from '../models/TimeEntryAudit.js';
 import { User } from '../models/User.js';
 import { WorkType } from '../models/WorkType.js';
+import { WorkerIdentity } from '../models/WorkerIdentity.js';
 import { AppError } from '../utils/AppError.js';
 import { dayStartOf, localDate, localDateTime, localToUtc, shiftDate } from '../utils/time.js';
 import { getOrgTimezone } from './org.service.js';
 import { emitToAdmins, emitToUser } from './realtime.service.js';
+import { withAttendanceTransaction } from './attendanceTransaction.service.js';
+import { assertNoAttendanceOverlap } from './attendanceOverlap.service.js';
+import { rateAt } from './identityRate.service.js';
 
 const MAX_ENTRY_MS = 7 * 24 * 3_600_000;
 const DEFAULT_RANGE_DAYS = 14;
@@ -29,6 +33,7 @@ export interface TimesheetFilters {
 type EntryLean = {
   _id: Types.ObjectId;
   workerId: Types.ObjectId;
+  identityId?: Types.ObjectId | null;
   jobId: Types.ObjectId;
   workTypeId: Types.ObjectId;
   startedAt: Date;
@@ -43,13 +48,14 @@ const minutesBetween = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime
 
 async function nameMaps(entries: EntryLean[]) {
   const ids = (k: 'workerId' | 'jobId' | 'workTypeId') => [...new Set(entries.map((e) => e[k].toString()))];
-  const [users, jobs, types] = await Promise.all([
+  const [users, jobs, types, identities] = await Promise.all([
     User.find({ _id: { $in: ids('workerId') } }, 'name').lean(),
     Job.find({ _id: { $in: ids('jobId') } }, 'name').lean(),
     WorkType.find({ _id: { $in: ids('workTypeId') } }, 'name').lean(),
+    WorkerIdentity.find({ _id: { $in: entries.flatMap((e) => e.identityId ? [e.identityId] : []) } }, 'name label').lean(),
   ]);
   const m = (rows: { _id: Types.ObjectId; name: string }[]) => new Map(rows.map((r) => [r._id.toString(), r.name]));
-  return { users: m(users), jobs: m(jobs), types: m(types) };
+  return { users: m(users), jobs: m(jobs), types: m(types), identities: new Map(identities.map((i) => [i._id.toString(), { name: i.name, label: i.label ?? '' }])) };
 }
 
 export async function toEntryDtos(entries: EntryLean[], tz: string) {
@@ -57,6 +63,7 @@ export async function toEntryDtos(entries: EntryLean[], tz: string) {
   return entries.map((e) => ({
     id: e._id.toString(),
     worker: { id: e.workerId.toString(), name: names.users.get(e.workerId.toString()) ?? '' },
+    identity: e.identityId && names.identities.has(e.identityId.toString()) ? { id: e.identityId.toString(), ...names.identities.get(e.identityId.toString())! } : null,
     job: { id: e.jobId.toString(), name: names.jobs.get(e.jobId.toString()) ?? '' },
     workType: { id: e.workTypeId.toString(), name: names.types.get(e.workTypeId.toString()) ?? '' },
     startedAt: e.startedAt.toISOString(),
@@ -142,18 +149,6 @@ export async function queryTimesheet(f: TimesheetFilters) {
   };
 }
 
-/** True if [start, end) overlaps another entry of the worker. Open entries extend to infinity. */
-async function assertNoOverlap(workerId: string | Types.ObjectId, start: Date, end: Date | null, exceptId?: string) {
-  const clash = await TimeEntry.exists({
-    workerId,
-    voidedAt: null,
-    ...(exceptId ? { _id: { $ne: exceptId } } : {}),
-    startedAt: end ? { $lt: end } : { $exists: true },
-    $or: [{ endedAt: null }, { endedAt: { $gt: start } }],
-  });
-  if (clash) throw AppError.conflict('This overlaps another time entry for that worker');
-}
-
 function assertTimes(start: Date, end: Date | null) {
   const now = Date.now() + 60_000;
   if (start.getTime() > now || (end && end.getTime() > now)) throw AppError.badRequest('Times cannot be in the future');
@@ -164,11 +159,9 @@ function assertTimes(start: Date, end: Date | null) {
 }
 
 async function loadRefs(refs: { workerId?: string; jobId?: string; workTypeId?: string }) {
-  const [worker, job, type] = await Promise.all([
-    refs.workerId ? User.findOne({ _id: refs.workerId, role: 'worker' }) : null,
-    refs.jobId ? Job.findById(refs.jobId) : null,
-    refs.workTypeId ? WorkType.findById(refs.workTypeId) : null,
-  ]);
+  const worker = refs.workerId ? await User.findOne({ _id: refs.workerId, role: 'worker' }) : null;
+  const job = refs.jobId ? await Job.findById(refs.jobId) : null;
+  const type = refs.workTypeId ? await WorkType.findById(refs.workTypeId) : null;
   if (refs.workerId && !worker) throw AppError.badRequest('Worker does not exist');
   if (refs.jobId && !job) throw AppError.badRequest('Job does not exist');
   if (refs.workTypeId && !type) throw AppError.badRequest('Work type does not exist');
@@ -181,19 +174,25 @@ async function one(id: string, tz: string) {
   return (await toEntryDtos([doc as EntryLean], tz))[0]!;
 }
 
-export async function createEntry(
+async function createEntryTransaction(
   adminId: string,
-  input: { workerId: string; jobId: string; workTypeId: string; startedAt: string; endedAt: string; isTailgate: boolean; travelMinutes: number },
+  input: { workerId: string; identityId?: string; jobId: string; workTypeId: string; startedAt: string; endedAt: string; isTailgate: boolean; travelMinutes: number },
 ) {
   const tz = await getOrgTimezone();
   const start = localToUtc(input.startedAt, tz);
   const end = localToUtc(input.endedAt, tz);
   assertTimes(start, end);
   const { worker, job, type } = await loadRefs(input);
-  await assertNoOverlap(worker!._id, start, end);
+  const identity = input.identityId ? await WorkerIdentity.findOne({ _id: input.identityId, accountId: worker!._id })
+    : await WorkerIdentity.findOne({ accountId: worker!._id, isLegacy: true });
+  if (input.identityId && !identity) throw AppError.badRequest('Identity is not assigned to this worker');
+  const historicRate = identity ? rateAt(identity.rateHistory.map((v) => ({ effectiveAt: v.effectiveAt, hourlyRateCents: v.hourlyRateCents ?? null })), start) : undefined;
+  if (input.identityId && identity && historicRate === undefined) throw AppError.conflict('No verified identity rate exists for the selected date');
+  await assertNoAttendanceOverlap(worker!._id, start, end);
 
   const entry = await TimeEntry.create({
     workerId: worker!._id,
+    identityId: identity?._id ?? null,
     jobId: job!._id,
     workTypeId: type!._id,
     zoneId: job!.zoneId,
@@ -201,7 +200,7 @@ export async function createEntry(
     endedAt: end,
     isTailgate: input.isTailgate,
     // Manual entries snapshot the worker's rate at the time of entry creation.
-    hourlyRateCentsSnapshot: worker!.hourlyRateCents ?? null,
+    hourlyRateCentsSnapshot: input.identityId ? historicRate : worker!.hourlyRateCents ?? null,
     travelMinutes: input.travelMinutes,
   });
   await TimeEntryAudit.create({
@@ -210,18 +209,28 @@ export async function createEntry(
     action: 'create',
     changes: [
       { field: 'worker', from: null, to: worker!.name },
+      ...(identity ? [{ field: 'identity', from: null, to: `${identity.name}${identity.label ? ` (${identity.label})` : ''}` }] : []),
       { field: 'job', from: null, to: job!.name },
       { field: 'workType', from: null, to: type!.name },
       { field: 'startedAt', from: null, to: start.toISOString() },
       { field: 'endedAt', from: null, to: end.toISOString() },
     ],
   });
-  emitToAdmins();
-  emitToUser(worker!.id);
-  return one(entry.id, tz);
+  return { entryId: entry.id as string, workerId: worker!.id as string, tz };
 }
 
-export async function updateEntry(
+export async function createEntry(
+  adminId: string,
+  input: { workerId: string; identityId?: string; jobId: string; workTypeId: string; startedAt: string; endedAt: string; isTailgate: boolean; travelMinutes: number },
+) {
+  if (!(await User.exists({ _id: input.workerId, role: 'worker' }))) throw AppError.badRequest('Worker does not exist');
+  const result = await withAttendanceTransaction(input.workerId, () => createEntryTransaction(adminId, input));
+  emitToAdmins();
+  emitToUser(result.workerId);
+  return one(result.entryId, result.tz);
+}
+
+async function updateEntryTransaction(
   adminId: string,
   id: string,
   patch: { jobId?: string; workTypeId?: string; startedAt?: string; endedAt?: string; isTailgate?: boolean; travelMinutes?: number; reason?: string },
@@ -231,7 +240,8 @@ export async function updateEntry(
   if (!entry) throw AppError.notFound('Entry not found');
   const prevUpdatedAt = (entry as unknown as { updatedAt: Date }).updatedAt;
 
-  const [oldJob, oldType] = await Promise.all([Job.findById(entry.jobId, 'name').lean(), WorkType.findById(entry.workTypeId, 'name').lean()]);
+  const oldJob = await Job.findById(entry.jobId, 'name').lean();
+  const oldType = await WorkType.findById(entry.workTypeId, 'name').lean();
   const { job, type } = await loadRefs({ jobId: patch.jobId, workTypeId: patch.workTypeId });
 
   const changes: { field: string; from: string | null; to: string | null }[] = [];
@@ -269,16 +279,27 @@ export async function updateEntry(
   if (changes.length === 0) throw AppError.badRequest('No changes');
 
   assertTimes(start, end);
-  await assertNoOverlap(entry.workerId, start, end, id);
+  await assertNoAttendanceOverlap(entry.workerId, start, end, id);
   set.editedAt = new Date();
 
   // Optimistic concurrency: refuse if the entry changed since we read it (e.g. the worker clocked out).
   const updated = await TimeEntry.findOneAndUpdate({ _id: id, updatedAt: prevUpdatedAt }, { $set: set }, { new: true });
   if (!updated) throw AppError.conflict('This entry was changed by someone else. Reload and try again.');
   await TimeEntryAudit.create({ entryId: entry._id, editedBy: adminId, action: 'edit', changes, reason: patch.reason });
+  return { workerId: entry.workerId.toString(), tz };
+}
+
+export async function updateEntry(
+  adminId: string,
+  id: string,
+  patch: { jobId?: string; workTypeId?: string; startedAt?: string; endedAt?: string; isTailgate?: boolean; travelMinutes?: number; reason?: string },
+) {
+  const existing = await TimeEntry.findOne({ _id: id, voidedAt: null }, 'workerId').lean();
+  if (!existing) throw AppError.notFound('Entry not found');
+  const result = await withAttendanceTransaction(existing.workerId, () => updateEntryTransaction(adminId, id, patch));
   emitToAdmins();
-  emitToUser(entry.workerId.toString());
-  return one(id, tz);
+  emitToUser(result.workerId);
+  return one(id, result.tz);
 }
 
 export async function listAudit(entryId: string) {

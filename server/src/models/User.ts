@@ -17,6 +17,8 @@ const userSchema = new Schema(
     isActive: { type: Boolean, default: true },
     // Bumped on password reset / deactivation to invalidate outstanding session cookies.
     tokenVersion: { type: Number, default: 0 },
+    // Written inside each attendance transaction to serialize account mutations.
+    attendanceRevision: { type: Number, default: 0, select: false },
     lastLoginAt: { type: Date },
   },
   { timestamps: true },

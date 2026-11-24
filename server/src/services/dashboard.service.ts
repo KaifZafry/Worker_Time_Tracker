@@ -5,6 +5,7 @@ import { Job } from '../models/Job.js';
 import { TimeEntry } from '../models/TimeEntry.js';
 import { User } from '../models/User.js';
 import { WorkType } from '../models/WorkType.js';
+import { WorkerIdentity } from '../models/WorkerIdentity.js';
 import { AppError } from '../utils/AppError.js';
 import { dayStartOf, localDate, shiftDate, startOfLocalWeek } from '../utils/time.js';
 import { getOrgTimezone } from './org.service.js';
@@ -126,15 +127,17 @@ export async function getDashboard() {
   const ids = <T,>(rows: { workerId: unknown; jobId: unknown; workTypeId: unknown }[], k: 'workerId' | 'jobId' | 'workTypeId') =>
     [...new Set(rows.map((r) => String(r[k])))] as unknown as T[];
   const all = [...todayEntries, ...open];
-  const [users, jobs, types, attention] = await Promise.all([
+  const [users, jobs, types, attention, identities] = await Promise.all([
     User.find({ _id: { $in: ids<string>(all, 'workerId') } }, 'name').lean(),
     Job.find({ _id: { $in: ids<string>(all, 'jobId') } }, 'name').lean(),
     WorkType.find({ _id: { $in: ids<string>(all, 'workTypeId') } }, 'name').lean(),
     Promise.all([incidentAlerts(), shortEntryAlerts(now, tz), activityAlerts(now, dayStart)]),
+    WorkerIdentity.find({ _id: { $in: all.flatMap((e) => e.identityId ? [e.identityId] : []) } }, 'name label').lean(),
   ]);
   const uName = new Map(users.map((u) => [u._id.toString(), u.name]));
   const jName = new Map(jobs.map((j) => [j._id.toString(), j.name]));
   const tName = new Map(types.map((t) => [t._id.toString(), t.name]));
+  const identityName = new Map(identities.map((i) => [i._id.toString(), `${i.name}${i.label ? ` · ${i.label}` : ''}`]));
 
   const byWorker = new Map<string, { workerId: string; name: string; isActive: boolean; totalMinutes: number; entries: unknown[] }>();
   for (const e of todayEntries) {
@@ -145,6 +148,7 @@ export async function getDashboard() {
     row.isActive ||= !e.endedAt;
     row.entries.push({
       id: e._id.toString(),
+      identity: e.identityId ? identityName.get(e.identityId.toString()) ?? '' : '',
       job: jName.get(e.jobId.toString()) ?? '',
       workType: tName.get(e.workTypeId.toString()) ?? '',
       startedAt: e.startedAt.toISOString(),
@@ -169,6 +173,7 @@ export async function getDashboard() {
       entryId: e._id.toString(),
       workerId: e.workerId.toString(),
       name: uName.get(e.workerId.toString()) ?? '',
+      identity: e.identityId ? identityName.get(e.identityId.toString()) ?? '' : '',
       job: jName.get(e.jobId.toString()) ?? '',
       workType: tName.get(e.workTypeId.toString()) ?? '',
       startedAt: e.startedAt.toISOString(),

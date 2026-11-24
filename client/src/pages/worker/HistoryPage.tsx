@@ -23,7 +23,7 @@ function DayRow({ day, tz, defaultOpen }: { day: HistoryDay; tz: string; default
             <div key={e.id} className="flex items-center justify-between rounded-lg bg-white/5 px-2.5 py-2">
               <div className="min-w-0">
                 <div className="truncate text-[11px]">
-                  <b>{e.job}</b> <span className="ml-1 text-worker-muted">{e.workType}{e.isTailgate ? ' · Tailgate' : ''}</span>
+                  <b>{e.job}</b> <span className="ml-1 text-worker-muted">{e.workType}{e.isTailgate ? ' · Tailgate' : ''}{e.identity ? ` · ${e.identity}` : ''}</span>
                 </div>
                 <div className="mt-0.5 font-mono text-[9px] text-worker-muted">
                   {formatTime(e.startedAt, tz)} → {e.endedAt ? formatTime(e.endedAt, tz) : 'Active'}

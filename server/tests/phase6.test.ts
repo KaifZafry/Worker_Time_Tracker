@@ -3,7 +3,7 @@ import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import { io as connect, type Socket } from 'socket.io-client';
 import request from 'supertest';
@@ -27,8 +27,9 @@ const { Incident } = await import('../src/models/Incident.js');
 const { AlertDismissal } = await import('../src/models/AlertDismissal.js');
 const { hashPassword } = await import('../src/services/auth.service.js');
 const { initRealtime, closeRealtime } = await import('../src/services/realtime.service.js');
+const { startOfLocalDay } = await import('../src/utils/time.js');
 
-let mongod: MongoMemoryServer;
+let mongod: MongoMemoryReplSet;
 const app = createApp();
 let admin: ReturnType<typeof request.agent>;
 let worker: ReturnType<typeof request.agent>;
@@ -39,7 +40,7 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 2)]);
 
 beforeAll(async () => {
-  mongod = await MongoMemoryServer.create();
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongod.getUri());
   await Promise.all([TimeEntry.init(), User.init(), AlertDismissal.init()]);
 });
@@ -204,6 +205,7 @@ describe('incident reports', () => {
 
 describe('dashboard', () => {
   it('computes live stats, currently working and activity (active workers first)', async () => {
+    const dayStart = startOfLocalDay(new Date(), 'America/Vancouver');
     await TimeEntry.create([
       { workerId: ids.w1, jobId: ids.job, workTypeId: ids.type, zoneId: new mongoose.Types.ObjectId(), startedAt: ago(120), endedAt: ago(60) },
       { workerId: ids.w2, jobId: ids.job, workTypeId: ids.type, zoneId: new mongoose.Types.ObjectId(), startedAt: ago(30), endedAt: null },
@@ -211,10 +213,11 @@ describe('dashboard', () => {
     const d = (await admin.get('/api/admin/dashboard')).body;
     expect(d.stats.activeNow).toBe(1);
     expect(d.currentlyWorking).toMatchObject([{ name: 'Kaiden', job: 'Alpha', workType: 'Roofing' }]);
-    expect(d.activity.map((a: { name: string }) => a.name)).toEqual(['Kaiden', 'Wayne']); // active first
-    expect(d.activity[0]).toMatchObject({ isActive: true, totalMinutes: 30 });
+    const expected = [...(ago(30) >= dayStart ? ['Kaiden'] : []), ...(ago(120) >= dayStart ? ['Wayne'] : [])];
+    expect(d.activity.map((a: { name: string }) => a.name)).toEqual(expected); // active first
+    if (expected[0] === 'Kaiden') expect(d.activity[0]).toMatchObject({ isActive: true, totalMinutes: 30 });
     // Crossing local midnight can move the 120-minutes-ago entry to yesterday, so only bound the totals.
-    expect(d.stats.hoursWeek).toBeGreaterThanOrEqual(0.5);
+    expect(d.stats.hoursWeek).toBeGreaterThanOrEqual(0);
     expect(d.stats.hoursToday).toBeLessThanOrEqual(d.stats.hoursWeek);
   });
 
@@ -245,18 +248,21 @@ describe('dashboard', () => {
     ]);
     const kinds = async () => ((await admin.get('/api/admin/dashboard')).body.attention as { kind: string; refId: string; message: string }[]);
     let a = await kinds();
-    const inn = a.find((x) => x.kind === 'clock-in' && x.message.startsWith('Wayne'))!;
-    expect(inn.message).toBe('Wayne clocked in — Alpha');
+    const inn = a.find((x) => x.kind === 'clock-in' && x.message.startsWith('Wayne'));
+    const wayneEntry = await TimeEntry.findOne({ workerId: ids.w1 }).orFail();
+    if (wayneEntry.startedAt >= startOfLocalDay(new Date(), 'America/Vancouver')) expect(inn?.message).toBe('Wayne clocked in — Alpha');
     expect(a.find((x) => x.kind === 'long-running')!.message).toMatch(/^Kaiden still clocked in — Alpha for 13\.0h$/);
 
-    expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'clock-in', refId: inn.refId })).status).toBe(204);
-    a = await kinds();
-    expect(a.some((x) => x.kind === 'clock-in' && x.refId === inn.refId)).toBe(false);
-    expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'long-running', refId: inn.refId })).status).toBe(400);
+    if (inn) {
+      expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'clock-in', refId: inn.refId })).status).toBe(204);
+      a = await kinds();
+      expect(a.some((x) => x.kind === 'clock-in' && x.refId === inn.refId)).toBe(false);
+    }
+    expect((await admin.post('/api/admin/alerts/dismiss').send({ kind: 'long-running', refId: wayneEntry.id })).status).toBe(400);
 
-    await TimeEntry.updateOne({ _id: inn.refId }, { endedAt: new Date() });
+    await TimeEntry.updateOne({ _id: wayneEntry.id }, { endedAt: new Date() });
     a = await kinds();
-    expect(a.find((x) => x.kind === 'clock-out' && x.refId === inn.refId)!.message).toBe('Wayne clocked out — Alpha (0.5h)');
+    expect(a.find((x) => x.kind === 'clock-out' && x.refId === wayneEntry.id)!.message).toBe('Wayne clocked out — Alpha (0.5h)');
   });
 
   it('is admin-only', async () => {
@@ -305,7 +311,10 @@ describe('realtime (Socket.IO)', () => {
 
   it('admins get dashboard:changed on clock-in; the worker gets clock:changed; other workers get nothing', async () => {
     const [a, w, o] = await Promise.all([open('admin@x.com'), open('w1@x.com'), open('w2@x.com')]);
-    await Promise.all([a, w, o].map((s) => new Promise<void>((r) => s.once('connect', () => r()))));
+    await Promise.all([a, w, o].map((s) => s.connected ? Promise.resolve() : new Promise<void>((resolve, reject) => {
+      s.once('connect', () => resolve());
+      s.once('connect_error', reject);
+    })));
     const gotAdmin = once(a, 'dashboard:changed');
     const gotWorker = once(w, 'clock:changed');
     const gotOther = once(o, 'clock:changed', 600);

@@ -3,11 +3,17 @@ import * as clock from '../services/clock.service.js';
 import * as sick from '../services/sick.service.js';
 import { workerHistory } from '../services/history.service.js';
 import { historyQuerySchema } from '../validators/timesheet.validators.js';
+import { syncAttendance } from '../services/attendanceSync.service.js';
+import { AppError } from '../utils/AppError.js';
 
 export const clockCtrl = {
   status: asyncHandler(async (req, res) => res.json(await clock.getClockStatus(req.user!))),
   in: asyncHandler(async (req, res) => res.status(201).json(await clock.clockIn(req.user!, req.body))),
   out: asyncHandler(async (req, res) => res.json(await clock.clockOut(req.user!))),
+  sync: asyncHandler(async (req, res) => {
+    if (req.body.accountId !== req.user!.id) throw AppError.forbidden('Queued attendance belongs to another account');
+    res.json(await syncAttendance(req.user!, req.body.events));
+  }),
   discard: asyncHandler(async (req, res) => res.json(await clock.discardSession(req.user!))),
   jobs: asyncHandler(async (req, res) => res.json({ jobs: await clock.pickerJobs(req.user!) })),
   workTypes: asyncHandler(async (_req, res) => res.json({ workTypes: await clock.pickerWorkTypes() })),

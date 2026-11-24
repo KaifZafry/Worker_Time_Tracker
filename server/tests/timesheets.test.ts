@@ -1,4 +1,4 @@
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -17,14 +17,14 @@ const { TimeEntryAudit } = await import('../src/models/TimeEntryAudit.js');
 const { hashPassword } = await import('../src/services/auth.service.js');
 const { localToUtc, localDateTime, startOfLocalWeek, shiftDate } = await import('../src/utils/time.js');
 
-let mongod: MongoMemoryServer;
+let mongod: MongoMemoryReplSet;
 const app = createApp();
 let admin: ReturnType<typeof request.agent>;
 let worker: ReturnType<typeof request.agent>;
 let ids: { w1: string; w2: string; jobA: string; jobB: string; type: string; type2: string };
 
 beforeAll(async () => {
-  mongod = await MongoMemoryServer.create();
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongod.getUri());
   await Promise.all([TimeEntry.init(), User.init()]);
 });
@@ -189,6 +189,26 @@ describe('add and edit with audit trail', () => {
     expect(ok).toBeGreaterThanOrEqual(1);
     expect(results.every((r) => [200, 400, 409].includes(r.status))).toBe(true);
     expect(await TimeEntryAudit.countDocuments({ entryId: e.id, action: 'edit' })).toBe(ok);
+  });
+
+  it('serializes concurrent overlapping manual entries for one account', async () => {
+    const results = await Promise.all([
+      admin.post('/api/admin/timesheets').send(base()),
+      admin.post('/api/admin/timesheets').send({ ...base(), startedAt: '2026-10-20T11:00', endedAt: '2026-10-20T13:00' }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await TimeEntry.countDocuments({ workerId: ids.w1 })).toBe(1);
+  });
+
+  it('serializes clock-in against an overlapping manual entry', async () => {
+    const start = localDateTime(new Date(Date.now() - 10 * 60_000), 'America/Vancouver');
+    const end = localDateTime(new Date(Date.now() + 60_000), 'America/Vancouver');
+    const results = await Promise.all([
+      worker.post('/api/worker/clock/in').send({ jobId: ids.jobA, workTypeId: ids.type }),
+      admin.post('/api/admin/timesheets').send({ ...base(), startedAt: start, endedAt: end }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await TimeEntry.countDocuments({ workerId: ids.w1 })).toBe(1);
   });
 });
 

@@ -29,8 +29,7 @@ function cardRows(name: string, orgName: string, to: string, card: TimeCard): Ro
         // Sick days are unpaid (Q3): shown for the record, no hours, no pay.
         rows.push({ cells: [shortDate(r.date), null, null, null, null, null, null, 'Sick', null] });
       } else {
-        // Camp and Notes stay blank: no camp-pay or notes rule exists yet (Q21).
-        rows.push({ cells: [shortDate(r.date), r.clockIn, r.clockOut, h(r.h100), r.jobs.join(', '), r.workTypes.join(', '), null, null, null] });
+        rows.push({ cells: [shortDate(r.date), r.clockIn, r.clockOut, h(r.h100), r.jobs.join(', '), r.workTypes.join(', '), null, null, r.identities.join(', ') || null] });
       }
     }
     rows.push({
@@ -53,7 +52,7 @@ function cardRows(name: string, orgName: string, to: string, card: TimeCard): Ro
     const r = card.stub.rates;
     const text = r.length === 1
       ? `Base rate: ${dollars(r[0]!)}/hr · OT 1.5×: ${dollars(Math.round(r[0]! * 1.5))}/hr · OT 2×: ${dollars(r[0]! * 2)}/hr`
-      : `Base rates: ${r.map((x) => `${dollars(x)}/hr`).join(', ')} (each day is priced at the rate in force when it was recorded)`;
+      : `Base rates: ${r.map((x) => `${dollars(x)}/hr`).join(', ')} (each entry is priced at its recorded rate)`;
     rows.push({ cells: [null, null, null, null, { v: text, italic: true, muted: true }] });
     if (card.unpricedH100 > 0) rows.push({ cells: [null, null, null, null, { v: `${(card.unpricedH100 / 100).toFixed(2)} h were recorded with no hourly rate and are not priced.`, italic: true, muted: true }] });
   } else {
@@ -80,6 +79,7 @@ export async function buildTimeCards(f: { workerId?: string; from?: string; to?:
     list.push({
       startedLocal: e.startedLocal, endedLocal: e.endedLocal!, minutes: e.minutes!, job: e.job.name, workType: e.workType.name,
       rateCents: e.hourlyRate == null ? null : Math.round(e.hourlyRate * 100), travelMinutes: e.travelMinutes,
+      identity: e.identity ? `${e.identity.name}${e.identity.label ? ` (${e.identity.label})` : ''}` : undefined,
     });
     byWorker.set(e.worker.id, list);
   }

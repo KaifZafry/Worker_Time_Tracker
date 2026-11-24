@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { holidayCtrl, workerCtrl, workTypeCtrl, zoneCtrl } from '../controllers/admin.controller.js';
+import { holidayCtrl, identityCtrl, workerCtrl, workTypeCtrl, zoneCtrl } from '../controllers/admin.controller.js';
 import { dashboardCtrl, incidentCtrl } from '../controllers/incident.controller.js';
 import { jobCtrl } from '../controllers/job.controller.js';
 import { timesheetCtrl } from '../controllers/timesheet.controller.js';
@@ -22,6 +22,10 @@ adminRoutes.post('/workers/:id/reset-password', v(s.resetPasswordSchema), worker
 adminRoutes.post('/workers/:id/deactivate', workerCtrl.deactivate);
 adminRoutes.post('/workers/:id/activate', workerCtrl.activate);
 adminRoutes.delete('/workers/:id', workerCtrl.remove);
+adminRoutes.get('/workers/:id/identities', identityCtrl.list);
+adminRoutes.post('/workers/:id/identities', v(s.identityCreateSchema), identityCtrl.create);
+adminRoutes.patch('/workers/:id/identities/:identityId', v(s.identityUpdateSchema), identityCtrl.update);
+adminRoutes.delete('/workers/:id/identities/:identityId', identityCtrl.remove);
 
 adminRoutes.get('/zones', zoneCtrl.list);
 adminRoutes.post('/zones', v(s.zoneSchema), zoneCtrl.create);

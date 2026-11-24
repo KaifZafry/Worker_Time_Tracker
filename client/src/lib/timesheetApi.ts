@@ -4,6 +4,7 @@ import { api } from './api';
 export interface Entry {
   id: string;
   worker: { id: string; name: string };
+  identity?: { id: string; name: string; label: string } | null;
   job: { id: string; name: string };
   workType: { id: string; name: string };
   startedAt: string;
@@ -71,7 +72,7 @@ function useEntryAction<V>(fn: (v: V) => Promise<unknown>) {
 }
 
 export interface EntryCreate {
-  workerId: string; jobId: string; workTypeId: string;
+  workerId: string; identityId?: string; jobId: string; workTypeId: string;
   startedAt: string; endedAt: string; isTailgate: boolean; travelMinutes: number;
 }
 export type EntryPatch = Partial<Omit<EntryCreate, 'workerId'>> & { reason?: string };

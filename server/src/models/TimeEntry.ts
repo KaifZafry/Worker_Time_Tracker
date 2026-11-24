@@ -3,6 +3,8 @@ import { Schema, model } from 'mongoose';
 const timeEntrySchema = new Schema(
   {
     workerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    // Optional during the legacy migration; workerId remains the owning account.
+    identityId: { type: Schema.Types.ObjectId, ref: 'WorkerIdentity', default: null },
     jobId: { type: Schema.Types.ObjectId, ref: 'Job', required: true, index: true },
     workTypeId: { type: Schema.Types.ObjectId, ref: 'WorkType', required: true },
     // Snapshot of the job's zone at clock-in, used for travel calculation.

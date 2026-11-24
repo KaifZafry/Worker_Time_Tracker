@@ -4,6 +4,8 @@ import { TimeEntry } from '../models/TimeEntry.js';
 import { TravelTime } from '../models/TravelTime.js';
 import type { UserDoc } from '../models/User.js';
 import { WorkType } from '../models/WorkType.js';
+import { WorkerIdentity } from '../models/WorkerIdentity.js';
+import { User } from '../models/User.js';
 import { env } from '../config/env.js';
 import { TimeEntryAudit } from '../models/TimeEntryAudit.js';
 import { AppError } from '../utils/AppError.js';
@@ -11,6 +13,8 @@ import { startOfLocalDay } from '../utils/time.js';
 import { getOrgTimezone } from './org.service.js';
 import { emitToAdmins, emitToUser } from './realtime.service.js';
 import { sickSummary } from './sick.service.js';
+import { withAttendanceTransaction } from './attendanceTransaction.service.js';
+import { assertNoAttendanceOverlap } from './attendanceOverlap.service.js';
 
 const SHORT_MS = env.SHORT_ENTRY_MINUTES * 60_000;
 
@@ -18,23 +22,34 @@ const SHORT_MS = env.SHORT_ENTRY_MINUTES * 60_000;
  * Travel minutes owed when moving from one zone to another (Q4 default). Symmetric matrix;
  * same zone or an unknown pair gives 0.
  */
-async function travelBetween(from: Types.ObjectId, to: Types.ObjectId): Promise<number> {
+export async function travelBetween(from: Types.ObjectId, to: Types.ObjectId): Promise<number> {
   if (from.equals(to)) return 0;
   const [a, b] = from.toString() < to.toString() ? [from, to] : [to, from];
   return (await TravelTime.findOne({ zoneAId: a, zoneBId: b }).lean())?.minutes ?? 0;
 }
 
-export async function clockIn(
+async function clockInTransaction(
   user: UserDoc,
-  input: { jobId: string; workTypeId: string; isTailgate: boolean },
+  input: { jobId: string; workTypeId: string; isTailgate: boolean; identityId?: string },
 ) {
-  const [job, workType] = await Promise.all([Job.findById(input.jobId), WorkType.findById(input.workTypeId)]);
+  const legacy = await WorkerIdentity.findOne({ accountId: user._id, isLegacy: true });
+  const identity = input.identityId && input.identityId !== user.id
+    ? await WorkerIdentity.findOne({ _id: input.identityId, accountId: user._id })
+    : legacy;
+  if (input.identityId && input.identityId !== user.id && !identity) throw AppError.forbidden('Identity is not assigned to this account');
+  if (identity && !identity.isActive) throw AppError.conflict('That identity is inactive');
+  if (input.identityId === user.id && legacy) throw AppError.conflict('Select an available identity');
+  const currentUser = await User.findById(user._id).orFail();
+  if (!currentUser.isActive || currentUser.tokenVersion !== user.tokenVersion) throw AppError.unauthorized('Session expired');
+  const job = await Job.findById(input.jobId);
+  const workType = await WorkType.findById(input.workTypeId);
   if (!job) throw AppError.notFound('Job not found');
   if (!workType) throw AppError.notFound('Work type not found');
   if (job.status !== 'active') throw AppError.conflict('That job is completed');
   if (!workType.isActive) throw AppError.conflict('That work type is inactive');
 
   const startedAt = new Date(); // authoritative server time
+  await assertNoAttendanceOverlap(user._id, startedAt, null);
   const dayStart = startOfLocalDay(startedAt, await getOrgTimezone());
   const previous = await TimeEntry.findOne({ workerId: user._id, voidedAt: null, startedAt: { $gte: dayStart } })
     .sort({ startedAt: -1 })
@@ -44,12 +59,13 @@ export async function clockIn(
   try {
     await TimeEntry.create({
       workerId: user._id,
+      identityId: identity?._id ?? null,
       jobId: job._id,
       workTypeId: workType._id,
       zoneId: job.zoneId,
       startedAt,
       isTailgate: input.isTailgate,
-      hourlyRateCentsSnapshot: user.hourlyRateCents ?? null,
+      hourlyRateCentsSnapshot: identity ? identity.hourlyRateCents ?? null : currentUser.hourlyRateCents ?? null,
       travelMinutes,
     });
   } catch (err) {
@@ -57,6 +73,10 @@ export async function clockIn(
     if ((err as { code?: number }).code === 11000) throw AppError.conflict('You are already clocked in');
     throw err;
   }
+}
+
+export async function clockIn(user: UserDoc, input: { jobId: string; workTypeId: string; isTailgate: boolean; identityId?: string }) {
+  await withAttendanceTransaction(user._id, () => clockInTransaction(user, input));
   emitToAdmins();
   emitToUser(user.id);
   return getClockStatus(user);
@@ -66,7 +86,7 @@ export async function clockIn(
  * Closes the open session. A session shorter than SHORT_ENTRY_MINUTES cannot be closed: the worker must
  * keep working or discard it (see discardSession). The age check is part of the atomic update itself.
  */
-export async function clockOut(user: UserDoc) {
+async function clockOutTransaction(user: UserDoc) {
   const now = new Date();
   const closed = await TimeEntry.findOneAndUpdate(
     { workerId: user._id, endedAt: null, startedAt: { $lte: new Date(now.getTime() - SHORT_MS) } },
@@ -87,6 +107,10 @@ export async function clockOut(user: UserDoc) {
       },
     );
   }
+}
+
+export async function clockOut(user: UserDoc) {
+  await withAttendanceTransaction(user._id, () => clockOutTransaction(user));
   emitToAdmins();
   emitToUser(user.id);
   return getClockStatus(user);
@@ -96,7 +120,7 @@ export async function clockOut(user: UserDoc) {
  * Discards the open session as uncounted. Only allowed while it is still shorter than the minimum, so
  * real work can never be erased this way. The entry is kept (voided) with an audit record.
  */
-export async function discardSession(user: UserDoc) {
+async function discardSessionTransaction(user: UserDoc) {
   const now = new Date();
   const voided = await TimeEntry.findOneAndUpdate(
     { workerId: user._id, endedAt: null, startedAt: { $gt: new Date(now.getTime() - SHORT_MS) } },
@@ -115,6 +139,10 @@ export async function discardSession(user: UserDoc) {
     action: 'void',
     changes: [{ field: 'voided', from: null, to: `Discarded by worker (under ${env.SHORT_ENTRY_MINUTES} minutes)` }],
   });
+}
+
+export async function discardSession(user: UserDoc) {
+  await withAttendanceTransaction(user._id, () => discardSessionTransaction(user));
   emitToAdmins();
   emitToUser(user.id);
   return getClockStatus(user);
@@ -123,16 +151,24 @@ export async function discardSession(user: UserDoc) {
 /** Everything the clock screen needs; the timer is derived from server `startedAt`/`serverNow`. */
 export async function getClockStatus(user: UserDoc) {
   const open = await TimeEntry.findOne({ workerId: user._id, endedAt: null }).lean();
-  const [job, workType, sick] = await Promise.all([
+  const [job, workType, sick, identities] = await Promise.all([
     open ? Job.findById(open.jobId).lean() : null,
     open ? WorkType.findById(open.workTypeId).lean() : null,
     sickSummary(user),
+    WorkerIdentity.find({ accountId: user._id, isActive: true }).sort({ isLegacy: -1, name: 1 }).lean(),
   ]);
+  const hasLegacy = await WorkerIdentity.exists({ accountId: user._id, isLegacy: true });
+  const choices = [...(!hasLegacy ? [{ id: user.id as string, name: user.name, label: '' }] : []),
+    ...identities.map((i) => ({ id: i._id.toString(), name: i.name, label: i.label ?? '' }))];
+  const activeIdentity = open?.identityId ? await WorkerIdentity.findOne({ _id: open.identityId, accountId: user._id }).lean() : null;
   return {
     serverNow: new Date().toISOString(),
+    minimumMinutes: env.SHORT_ENTRY_MINUTES,
+    identities: choices,
     active: open
       ? {
           id: open._id.toString(),
+          identity: activeIdentity ? { id: activeIdentity._id.toString(), name: activeIdentity.name, label: activeIdentity.label ?? '' } : { id: user.id as string, name: user.name, label: '' },
           startedAt: open.startedAt.toISOString(),
           isTailgate: open.isTailgate,
           travelMinutes: open.travelMinutes,

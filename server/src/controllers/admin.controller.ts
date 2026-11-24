@@ -5,6 +5,7 @@ import * as workTypes from '../services/workType.service.js';
 import * as workers from '../services/worker.service.js';
 import * as zones from '../services/zone.service.js';
 import * as holidays from '../services/holiday.service.js';
+import * as identities from '../services/workerIdentity.service.js';
 
 const id = (req: Request) => parseId(req.params.id);
 
@@ -29,6 +30,13 @@ export const workerCtrl = {
     await workers.deleteWorker(id(req));
     res.status(204).end();
   }),
+};
+
+export const identityCtrl = {
+  list: asyncHandler(async (req, res) => res.json({ identities: await identities.listIdentities(id(req)) })),
+  create: asyncHandler(async (req, res) => res.status(201).json({ identity: await identities.createIdentity(id(req), req.body) })),
+  update: asyncHandler(async (req, res) => res.json({ identity: await identities.updateIdentity(id(req), parseId(req.params.identityId), req.body) })),
+  remove: asyncHandler(async (req, res) => { await identities.deleteIdentity(id(req), parseId(req.params.identityId)); res.status(204).end(); }),
 };
 
 export const zoneCtrl = {

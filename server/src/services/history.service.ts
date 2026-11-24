@@ -2,6 +2,7 @@ import { Job } from '../models/Job.js';
 import { TimeEntry } from '../models/TimeEntry.js';
 import type { UserDoc } from '../models/User.js';
 import { WorkType } from '../models/WorkType.js';
+import { WorkerIdentity } from '../models/WorkerIdentity.js';
 import { dayStartOf, localDate, shiftDate, startOfLocalWeek } from '../utils/time.js';
 import { getOrgTimezone } from './org.service.js';
 
@@ -24,12 +25,14 @@ export async function workerHistory(user: UserDoc, days: number) {
   const earliest = new Date(Math.min(since.getTime(), dayStartOf(periodFrom, tz).getTime(), weekStart.getTime()));
   const entries = await TimeEntry.find({ workerId: user._id, voidedAt: null, startedAt: { $gte: earliest } }).sort({ startedAt: -1 }).lean();
 
-  const [jobs, types] = await Promise.all([
+  const [jobs, types, identities] = await Promise.all([
     Job.find({ _id: { $in: [...new Set(entries.map((e) => e.jobId.toString()))] } }, 'name').lean(),
     WorkType.find({ _id: { $in: [...new Set(entries.map((e) => e.workTypeId.toString()))] } }, 'name').lean(),
+    WorkerIdentity.find({ accountId: user._id, _id: { $in: entries.flatMap((e) => e.identityId ? [e.identityId] : []) } }, 'name label').lean(),
   ]);
   const jobName = new Map(jobs.map((j) => [j._id.toString(), j.name]));
   const typeName = new Map(types.map((t) => [t._id.toString(), t.name]));
+  const identityName = new Map(identities.map((i) => [i._id.toString(), `${i.name}${i.label ? ` · ${i.label}` : ''}`]));
 
   const minutes = (e: { startedAt: Date; endedAt?: Date | null }) =>
     e.endedAt ? Math.round((e.endedAt.getTime() - e.startedAt.getTime()) / 60_000) : null;
@@ -51,6 +54,7 @@ export async function workerHistory(user: UserDoc, days: number) {
     day.totalMinutes += m ?? 0;
     day.entries.push({
       id: e._id.toString(),
+      identity: e.identityId ? identityName.get(e.identityId.toString()) ?? '' : '',
       job: jobName.get(e.jobId.toString()) ?? '',
       workType: typeName.get(e.workTypeId.toString()) ?? '',
       startedAt: e.startedAt.toISOString(),

@@ -4,8 +4,11 @@ import { api } from './api';
 export interface SickSummary { allowed: number; used: number; remaining: number; recordedToday: boolean }
 export interface ClockStatus {
   serverNow: string;
+  minimumMinutes?: number;
+  identities?: { id: string; name: string; label: string }[];
   active: null | {
     id: string;
+    identity?: { id: string; name: string; label: string };
     startedAt: string;
     isTailgate: boolean;
     travelMinutes: number;
@@ -38,7 +41,7 @@ export const usePickerTypes = (enabled: boolean) =>
 export function useClockIn() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { jobId: string; workTypeId: string; isTailgate: boolean }) =>
+    mutationFn: (body: { jobId: string; workTypeId: string; isTailgate: boolean; identityId?: string }) =>
       api<ClockStatus>('/worker/clock/in', { method: 'POST', body }),
     onSuccess: (s) => qc.setQueryData(CLOCK_KEY, s),
     // A 409 means the server disagrees with the screen (e.g. already clocked in elsewhere): resync.

@@ -1,7 +1,7 @@
 import { ChevronDown, Download, FileText, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Badge, cardCls, EmptyState, ErrorText, inputCls, Loading, Modal, PageHeader, primaryBtn, secondaryBtn } from '../../components/ui';
-import { useWorkers, useWorkTypes } from '../../lib/adminApi';
+import { useWorkers, useWorkTypes, useWorkerIdentities } from '../../lib/adminApi';
 import { formatDateTime, formatMinutes } from '../../lib/format';
 import { useJobs } from '../../lib/jobsApi';
 import {
@@ -22,6 +22,7 @@ function EntryForm({ entry, timezone, onClose }: { entry?: Entry; timezone: stri
   const update = useUpdateEntry();
   const [f, setF] = useState({
     workerId: entry?.worker.id ?? '',
+    identityId: entry?.identity?.id ?? '',
     jobId: entry?.job.id ?? '',
     workTypeId: entry?.workType.id ?? '',
     startedAt: entry?.startedLocal ?? '',
@@ -31,6 +32,7 @@ function EntryForm({ entry, timezone, onClose }: { entry?: Entry; timezone: stri
     reason: '',
   });
   const set = (patch: Partial<typeof f>) => setF({ ...f, ...patch });
+  const identities = useWorkerIdentities(f.workerId);
   const travel = Number(f.travelMinutes);
   const travelOk = Number.isInteger(travel) && travel >= 0 && travel <= 1440;
   const busy = create.isPending || update.isPending;
@@ -39,7 +41,7 @@ function EntryForm({ entry, timezone, onClose }: { entry?: Entry; timezone: stri
 
   const submit = async () => {
     if (!entry) {
-      await create.mutateAsync({ ...f, travelMinutes: travel });
+      await create.mutateAsync({ ...f, identityId: f.identityId || undefined, travelMinutes: travel });
     } else {
       const patch: EntryPatch = {};
       if (f.jobId !== entry.job.id) patch.jobId = f.jobId;
@@ -60,11 +62,18 @@ function EntryForm({ entry, timezone, onClose }: { entry?: Entry; timezone: stri
     <Modal title={entry ? 'Edit Entry' : 'Add Entry'} onClose={onClose} wide>
       <div>
         <label className={label}>Worker</label>
-        <select disabled={!!entry} value={f.workerId} onChange={(e) => set({ workerId: e.target.value })} className={inputCls}>
+        <select disabled={!!entry} value={f.workerId} onChange={(e) => set({ workerId: e.target.value, identityId: '' })} className={inputCls}>
           <option value="">Select worker</option>
           {workers.data?.filter((w) => w.isActive || w.id === f.workerId).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
         </select>
       </div>
+      {!entry && f.workerId && <div><label className={label}>Identity</label>
+        <select value={f.identityId} onChange={(e) => set({ identityId: e.target.value })} className={inputCls}>
+          <option value="">Default worker identity</option>
+          {identities.data?.map((i) => <option key={i.id} value={i.id}>{i.name}{i.label ? ` · ${i.label}` : ''}{i.isActive ? '' : ' (inactive)'}</option>)}
+        </select>
+        <ErrorText error={identities.error} />
+      </div>}
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className={label}>Job</label>
@@ -144,6 +153,7 @@ function EntryRow({ e, tz, onEdit }: { e: Entry; tz: string; onEdit: () => void 
         <div className="min-w-0">
           <div className="truncate text-xs">
             <span className="font-semibold text-slate-800 dark:text-white">{e.worker.name}</span>
+            {e.identity && <span className="ml-1 text-xs text-slate-500">· {e.identity.name}{e.identity.label ? ` (${e.identity.label})` : ''}</span>}
             <span className="text-slate-500"> · {e.job.name} · {e.workType.name}</span>
             {e.isEdited && <span className="ml-2"><Badge tone="warning">Edited</Badge></span>}
           </div>

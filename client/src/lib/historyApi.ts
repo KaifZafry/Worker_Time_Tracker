@@ -3,6 +3,7 @@ import { api } from './api';
 
 export interface HistoryEntry {
   id: string;
+  identity?: string;
   job: string;
   workType: string;
   startedAt: string;

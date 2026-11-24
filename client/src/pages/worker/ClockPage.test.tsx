@@ -33,6 +33,22 @@ describe('formatElapsed', () => {
 });
 
 describe('ClockPage (idle)', () => {
+  it('uses the identity selected on the worker home screen', async () => {
+    const calls = mockApi({
+      'GET /worker/clock': { ...idle, identities: [{ id: 'a', name: 'John', label: 'Carpenter' }, { id: 'b', name: 'John', label: 'Operator' }] },
+      'GET /worker/jobs': { jobs: [{ id: 'j1', name: 'Alpha Roof', address: '' }] },
+      'GET /worker/work-types': { workTypes: [{ id: 't1', name: 'Roofing' }] },
+      'POST /worker/clock/in': activeSince(0),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<ClockPage />);
+    expect(await screen.findByText('Carpenter')).toBeInTheDocument();
+    expect(screen.getByText('Operator')).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Clock In' })[1]!);
+    await user.click(await screen.findByRole('button', { name: /Alpha Roof/ }));
+    await user.click(await screen.findByRole('button', { name: 'Roofing' }));
+    await waitFor(() => expect(calls.find((c) => c.path === '/worker/clock/in')?.body).toMatchObject({ identityId: 'b' }));
+  });
   it('walks job -> work type and clocks in with the chosen ids', async () => {
     const calls = mockApi({
       'GET /worker/clock': idle,
@@ -65,6 +81,18 @@ describe('ClockPage (idle)', () => {
 });
 
 describe('ClockPage (working)', () => {
+  it('highlights the active identity and disables the other identity', async () => {
+    const status = activeSince(60);
+    mockApi({ 'GET /worker/clock': { ...status,
+      identities: [{ id: 'a', name: 'John', label: 'Carpenter' }, { id: 'b', name: 'John', label: 'Operator' }],
+      active: { ...status.active, identity: { id: 'a', name: 'John', label: 'Carpenter' } } } });
+    renderWithProviders(<ClockPage />);
+    const activeCard = await screen.findByRole('region', { name: 'John, Carpenter' });
+    const otherCard = screen.getByRole('region', { name: 'John, Operator' });
+    expect(within(activeCard).getByText('Working')).toBeInTheDocument();
+    expect(within(activeCard).getByRole('button', { name: 'Clock Out' })).toBeEnabled();
+    expect(within(otherCard).getByRole('button', { name: 'Clock In' })).toBeDisabled();
+  });
   it('asks for confirmation before clocking out, and cancelling sends nothing', async () => {
     const calls = mockApi({ 'GET /worker/clock': activeSince(60), 'POST /worker/clock/out': idle });
     const user = userEvent.setup();

@@ -1,4 +1,4 @@
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -16,12 +16,12 @@ const { WorkType } = await import('../src/models/WorkType.js');
 const { hashPassword } = await import('../src/services/auth.service.js');
 const { bcStatutoryHolidays } = await import('../src/utils/bcHolidays.js');
 
-let mongod: MongoMemoryServer;
+let mongod: MongoMemoryReplSet;
 const app = createApp();
 let admin: ReturnType<typeof request.agent>;
 
 beforeAll(async () => {
-  mongod = await MongoMemoryServer.create();
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongod.getUri());
   await Promise.all([Zone.init(), TravelTime.init(), Holiday.init(), User.init()]);
 });

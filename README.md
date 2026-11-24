@@ -88,6 +88,21 @@ Built with the MERN stack in TypeScript. Time is stored authoritatively on the s
 
 **Prerequisites:** Node.js 20+ and a MongoDB instance (local, Docker or Atlas).
 
+Attendance writes require MongoDB transactions. For local development, start a
+single-node replica set (the volume persists when the container stops):
+
+```powershell
+docker compose -f compose.mongo.yml up -d
+docker compose -f compose.mongo.yml exec mongo mongosh --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]})"
+```
+
+Set `MONGODB_URI=mongodb://127.0.0.1:27017/timetracker?replicaSet=rs0` in
+`server/.env`. Wait for the member to become primary before starting the API.
+The `rs.initiate` command is for a fresh local volume only. For production use
+a properly secured replica set or sharded deployment with transaction support;
+do not run the local initiation command against an existing deployment. A
+standalone MongoDB server cannot process transactional attendance writes.
+
 ```bash
 # 1. Backend
 cd server
@@ -155,7 +170,7 @@ The client suite (Vitest, Testing Library, jsdom; 13 tests) runs against a mocke
 ## Architecture notes
 
 - **Server-authoritative time.** Clock-in and clock-out instants are set by the server; clients cannot supply them. The worker timer is computed from the server's `startedAt` and `serverNow`, corrected for device clock skew.
-- **One active session per worker.** Enforced by a MongoDB *partial unique index* on `timeentries({ workerId })` where `endedAt` is `null`, so concurrent requests cannot create duplicates. Clock-out is a single atomic conditional update.
+- **One active session per worker.** Enforced by a MongoDB *partial unique index* on `timeentries({ workerId })` where `endedAt` is `null`. Clock and manual timesheet writes also serialize per account in transactions before checking for overlapping entries; MongoDB must support transactions.
 - **UTC storage, organization-timezone reporting.** Instants are stored in UTC. Calendar days (daily grouping, report ranges, sick days, holidays) are computed in the organization's IANA timezone, with DST-safe helpers in `server/src/utils/time.ts`. Admin timesheet inputs are wall-clock times in that timezone.
 - **Overtime and pay.** The Worker Time Card applies daily overtime (first 10 h regular, 10-12 h at 1.5x, beyond 12 h at 2x), stat-holiday pay and travel using integer arithmetic. The rules live in one module, `server/src/services/reports/payRules.ts`, and were derived from the reference time card; see [docs/API_CONTRACT.md](docs/API_CONTRACT.md#pay-rules-used-by-the-time-card) and the open questions for what is still assumed.
 - **Pay-rate snapshots.** Each time entry stores the worker's hourly rate at the time it was created, so later rate changes never rewrite history. Money is stored as integer cents.

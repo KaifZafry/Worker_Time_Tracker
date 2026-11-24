@@ -9,6 +9,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "seed": "tsx src/scripts/seed.ts",
+    "migrate:identities": "tsx src/scripts/migrateWorkerIdentities.ts",
     "test": "vitest run"
   },
   "dependencies": {

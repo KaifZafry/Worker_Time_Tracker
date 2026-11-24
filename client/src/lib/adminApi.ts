@@ -9,6 +9,22 @@ export interface Worker {
 export interface Zone { id: string; name: string }
 export interface TravelTime { zoneAId: string; zoneBId: string; minutes: number }
 export interface Holiday { id: string; date: string; label: string }
+export interface WorkerIdentity { id: string; accountId: string; name: string; label: string; hourlyRate: number | null; isActive: boolean; isLegacy: boolean }
+export const useWorkerIdentities = (accountId: string) => useQuery({ queryKey: ['admin', 'identities', accountId],
+  enabled: !!accountId,
+  queryFn: async () => (await api<{ identities: WorkerIdentity[] }>(`/admin/workers/${accountId}/identities`)).identities });
+export function useIdentityAction(accountId: string) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (v: { id?: string; name: string; label: string; hourlyRate: number | null; isActive?: boolean }) => {
+    const { id, ...body } = v;
+    return api(`/admin/workers/${accountId}/identities${id ? `/${id}` : ''}`, { method: id ? 'PATCH' : 'POST', body });
+  }, onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'identities', accountId] }) });
+}
+export function useDeleteIdentity(accountId: string) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (id: string) => api(`/admin/workers/${accountId}/identities/${id}`, { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'identities', accountId] }) });
+}
 
 /** List query + invalidating mutation helper keyed by resource. */
 function useResource<T>(key: string, path: string, select: (d: any) => T) {

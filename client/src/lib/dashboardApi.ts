@@ -2,14 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 
 export interface AttentionAlert { kind: 'short-entry' | 'incident' | 'clock-in' | 'clock-out' | 'discarded' | 'long-running'; refId: string; at: string; message: string }
-export interface ActivityEntry { id: string; job: string; workType: string; startedAt: string; endedAt: string | null; minutes: number }
+export interface ActivityEntry { id: string; job: string; workType: string; identity?: string; startedAt: string; endedAt: string | null; minutes: number }
 export interface Dashboard {
   timezone: string;
   serverNow: string;
   today: string;
   stats: { activeNow: number; workersToday: number; hoursToday: number; hoursWeek: number };
   attention: AttentionAlert[];
-  currentlyWorking: { entryId: string; workerId: string; name: string; job: string; workType: string; startedAt: string }[];
+  currentlyWorking: { entryId: string; workerId: string; name: string; identity?: string; job: string; workType: string; startedAt: string }[];
   activity: { workerId: string; name: string; isActive: boolean; totalMinutes: number; entries: ActivityEntry[] }[];
   entryCountToday: number;
 }

@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -20,14 +20,14 @@ const { Organization } = await import('../src/models/Organization.js');
 const { hashPassword } = await import('../src/services/auth.service.js');
 const { localToUtc } = await import('../src/utils/time.js');
 
-let mongod: MongoMemoryServer;
+let mongod: MongoMemoryReplSet;
 const app = createApp();
 let admin: ReturnType<typeof request.agent>;
 let worker: ReturnType<typeof request.agent>;
 let ids: { wayne: string; evil: string; bevan: string; sewer: string; bravo: string; general: string; loading: string };
 
 beforeAll(async () => {
-  mongod = await MongoMemoryServer.create();
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongod.getUri());
 });
 afterAll(async () => {

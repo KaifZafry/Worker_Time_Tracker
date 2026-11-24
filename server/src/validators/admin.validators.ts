@@ -10,6 +10,9 @@ export const workTypeUpdateSchema = z
 
 const rate = z.number().min(0).max(10_000).multipleOf(0.01);
 const phone = z.string().trim().max(40);
+export const identityCreateSchema = z.object({ name, label: z.string().trim().max(80).default(''), hourlyRate: rate.nullable().default(null) });
+export const identityUpdateSchema = z.object({ name: name.optional(), label: z.string().trim().max(80).optional(), hourlyRate: rate.nullable().optional(), isActive: z.boolean().optional() })
+  .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
 
 export const workerCreateSchema = z.object({
   name,

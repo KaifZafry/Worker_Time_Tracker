@@ -34,12 +34,13 @@ export interface CardEntry {
   workType: string;
   rateCents: number | null; // snapshot taken when the entry was created
   travelMinutes: number;
+  identity?: string;
 }
 
 export type CardRow =
   | { kind: 'stat'; date: string; label: string }
   | { kind: 'sick'; date: string }
-  | { kind: 'day'; date: string; clockIn: string; clockOut: string; h100: number; jobs: string[]; workTypes: string[] };
+  | { kind: 'day'; date: string; clockIn: string; clockOut: string; h100: number; jobs: string[]; workTypes: string[]; identities: string[] };
 
 export interface CardWeek {
   weekStart: string;
@@ -119,15 +120,24 @@ export function computeTimeCard(input: {
       h100,
       jobs: [...new Set(list.map((e) => e.job))],
       workTypes: [...new Set(list.map((e) => e.workType))],
+      identities: [...new Set(list.flatMap((e) => e.identity ? [e.identity] : []))],
     });
-    // A day is priced at the rate in force when its first entry was created.
-    const rate = list[0]!.rateCents;
-    if (rate == null) unpriced += h100;
-    const t = bucket(rate);
-    t.reg += split.reg;
-    t.ot15 += split.ot15;
-    t.ot2 += split.ot2;
-    for (const e of list) bucket(e.rateCents).travelMin += e.travelMinutes;
+    // Allocate daily overtime in chronological order, pricing each portion at
+    // its own snapshot. Round cumulative minutes so portions sum to the same
+    // rounded daily total used by the existing report.
+    let elapsedMinutes = 0;
+    let previous = splitDay(0);
+    for (const e of list) {
+      elapsedMinutes += e.minutes;
+      const next = splitDay(minutesToH100(elapsedMinutes));
+      const t = bucket(e.rateCents);
+      t.reg += next.reg - previous.reg;
+      t.ot15 += next.ot15 - previous.ot15;
+      t.ot2 += next.ot2 - previous.ot2;
+      t.travelMin += e.travelMinutes;
+      if (e.rateCents == null) unpriced += next.reg - previous.reg + next.ot15 - previous.ot15 + next.ot2 - previous.ot2;
+      previous = next;
+    }
   }
 
   for (const h of holidays) week(h.date).rows.push({ kind: 'stat', date: h.date, label: h.label });

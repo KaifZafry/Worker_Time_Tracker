@@ -19,6 +19,30 @@ export function formatElapsed(ms: number) {
 
 const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : e ? 'Something went wrong' : null);
 
+function IdentityCards({ identities, activeId, onClockIn, onClockOut, elapsed, job, busy }: {
+  identities: { id: string; name: string; label: string }[]; activeId?: string;
+  onClockIn?: (id: string) => void; onClockOut?: () => void; elapsed?: number; job?: string; busy?: boolean;
+}) {
+  return <div className="mt-5 grid w-full max-w-2xl grid-cols-1 gap-3 text-left sm:grid-cols-2">
+    {identities.map((identity) => {
+      const active = identity.id === activeId;
+      return <section key={identity.id} aria-label={`${identity.name}${identity.label ? `, ${identity.label}` : ''}`}
+        className={`flex min-w-0 flex-col rounded-2xl border p-4 shadow-sm ${active ? 'border-emerald-400/60 bg-emerald-400/10' : 'border-worker-line bg-worker-card'}`}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0"><h2 className="truncate text-sm font-bold text-white">{identity.name}</h2>
+            <p className="mt-1 text-xs text-worker-muted">{identity.label || 'Worker'}</p></div>
+          <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${active ? 'bg-emerald-400/15 text-emerald-300' : 'bg-slate-700/60 text-slate-300'}`}>{active ? 'Working' : 'Not working'}</span>
+        </div>
+        {active && <div className="mt-4"><p className="font-mono text-2xl font-bold tabular-nums">{formatElapsed(elapsed ?? 0)}</p><p className="mt-1 truncate text-xs text-worker-muted">{job}</p></div>}
+        <button type="button" onClick={() => active ? onClockOut?.() : onClockIn?.(identity.id)} disabled={busy || (!!activeId && !active)}
+          className={`mt-4 w-full rounded-lg px-4 py-2.5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40 ${active ? 'bg-red-500 text-white' : 'bg-white text-slate-900'}`}>
+          {active ? 'Clock Out' : 'Clock In'}
+        </button>
+      </section>;
+    })}
+  </div>;
+}
+
 function Steps({ step }: { step: 1 | 2 }) {
   return (
     <div className="mb-3 grid grid-cols-2 gap-1.5">
@@ -146,9 +170,17 @@ function ActiveView({ status }: { status: ClockStatus }) {
     });
   };
 
+  const activeIdentity = active.identity;
+  const displayedIdentities = activeIdentity && !status.identities?.some((i) => i.id === activeIdentity.id)
+    ? [activeIdentity, ...(status.identities ?? [])] : status.identities ?? [];
+  const multiple = displayedIdentities.length > 1 && !!activeIdentity;
+
   return (
     <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
+      {multiple ? <IdentityCards identities={displayedIdentities} activeId={activeIdentity?.id} onClockOut={tryClockOut}
+        elapsed={elapsed} job={active.job.name} busy={clockOut.isPending} /> : <>
       <p className="text-xs font-semibold uppercase tracking-wide text-emerald-400">Working</p>
+      {active.identity && <p className="mt-2 text-xs text-worker-muted">{active.identity.name}{active.identity.label ? ` · ${active.identity.label}` : ''}</p>}
       <p className="mt-3 font-mono text-5xl font-bold tabular-nums" aria-live="off">{formatElapsed(elapsed)}</p>
       <p className="mt-3 text-sm font-semibold">{active.job.name}</p>
       <p className="text-xs text-worker-muted">
@@ -159,6 +191,7 @@ function ActiveView({ status }: { status: ClockStatus }) {
         className="mt-8 flex h-36 w-36 items-center justify-center rounded-full bg-red-500 text-base font-bold text-white shadow-lg shadow-red-500/20 active:scale-95 disabled:opacity-60">
         Clock Out
       </button>
+      </>}
       {clockOut.error && !showShort && <p role="alert" className="mt-4 text-xs text-red-400">{errMsg(clockOut.error)}</p>}
       <Link to="/worker/incident" className="mt-8 text-xs text-worker-muted underline-offset-2 hover:text-white hover:underline">
         Report an incident
@@ -184,6 +217,7 @@ export function ClockPage() {
   const sick = useRecordSickDay();
   const [step, setStep] = useState<'home' | 'job' | 'type'>('home');
   const [job, setJob] = useState<PickerJob | null>(null);
+  const [identityId, setIdentityId] = useState<string | undefined>();
 
   if (status.isLoading) return <p className="my-auto text-center text-xs text-worker-muted">Loading…</p>;
   if (status.isError || !status.data) {
@@ -198,7 +232,7 @@ export function ClockPage() {
     return (
       <TypeStep busy={clockIn.isPending} error={errMsg(clockIn.error)} onBack={() => setStep('job')}
         onStart={(workTypeId, isTailgate) =>
-          clockIn.mutate({ jobId: job.id, workTypeId, isTailgate }, { onSuccess: () => { haptic(40); setStep('home'); } })} />
+          clockIn.mutate({ jobId: job.id, workTypeId, isTailgate, ...(identityId ? { identityId } : {}) }, { onSuccess: () => { haptic(40); setStep('home'); } })} />
     );
   }
 
@@ -206,10 +240,11 @@ export function ClockPage() {
   return (
     <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
       <p className="text-xs text-worker-muted">Ready to start?</p>
-      <button onClick={() => { clockIn.reset(); setStep('job'); }}
-        className="mt-4 flex h-36 w-36 items-center justify-center rounded-full bg-white text-base font-bold text-slate-900 shadow-lg active:scale-95">
-        Clock In
-      </button>
+      {(status.data.identities?.length ?? 0) > 1 ? <IdentityCards identities={status.data.identities!}
+        onClockIn={(id) => { setIdentityId(id); clockIn.reset(); setStep('job'); }} /> :
+        status.data.identities?.length === 0 ? null : <button onClick={() => { setIdentityId(status.data!.identities?.[0]?.id); clockIn.reset(); setStep('job'); }}
+        className="mt-4 flex h-36 w-36 items-center justify-center rounded-full bg-white text-base font-bold text-slate-900 shadow-lg active:scale-95">Clock In</button>}
+      {status.data.identities?.length === 0 && <p className="mt-4 text-xs text-worker-muted">No active identities are available. Contact your administrator.</p>}
       <button
         disabled={sick.isPending || s.remaining <= 0 || s.recordedToday}
         onClick={() => { if (window.confirm('Record an unpaid sick day for today?')) sick.mutate(); }}

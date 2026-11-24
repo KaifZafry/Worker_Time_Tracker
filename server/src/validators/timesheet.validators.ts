@@ -28,6 +28,7 @@ export const reportQuerySchema = z.object({
 
 export const entryCreateSchema = z.object({
   workerId: objectIdSchema,
+  identityId: objectIdSchema.optional(),
   jobId: objectIdSchema,
   workTypeId: objectIdSchema,
   startedAt: localDateTimeStr,

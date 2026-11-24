@@ -3,6 +3,8 @@ import { User, type UserDoc } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
 import { hashPassword } from './auth.service.js';
 import { currentYear, sickDaysUsed } from './sick.service.js';
+import { withAttendanceTransaction } from './attendanceTransaction.service.js';
+import { WorkerIdentity } from '../models/WorkerIdentity.js';
 
 export function toWorkerDto(u: UserDoc, sickDaysUsed = 0) {
   return {
@@ -60,6 +62,7 @@ export async function updateWorker(
   id: string,
   patch: { name?: string; email?: string; phone?: string; hourlyRate?: number | null; sickDaysAllowed?: number },
 ) {
+  return withAttendanceTransaction(id, async () => {
   const u = await findWorker(id);
   if (patch.email !== undefined) {
     await assertEmailFree(patch.email, id);
@@ -67,10 +70,23 @@ export async function updateWorker(
   }
   if (patch.name !== undefined) u.name = patch.name;
   if (patch.phone !== undefined) u.phone = patch.phone || undefined;
-  if (patch.hourlyRate !== undefined) u.hourlyRateCents = toCents(patch.hourlyRate);
+  if (patch.hourlyRate !== undefined) {
+    const rate = toCents(patch.hourlyRate);
+    const legacy = await WorkerIdentity.findOne({ accountId: u._id, isLegacy: true });
+    if (legacy && rate !== legacy.hourlyRateCents) {
+      const now = new Date();
+      const latest = legacy.rateHistory.reduce((n, v) => Math.max(n, v.effectiveAt.getTime()), -Infinity);
+      if (latest >= now.getTime()) throw AppError.conflict('Rate changed recently; retry');
+      legacy.hourlyRateCents = rate;
+      legacy.rateHistory.push({ effectiveAt: now, hourlyRateCents: rate });
+      await legacy.save();
+    }
+    u.hourlyRateCents = rate;
+  }
   if (patch.sickDaysAllowed !== undefined) u.sickDaysAllowed = patch.sickDaysAllowed;
   await u.save();
   return toWorkerDto(u);
+  });
 }
 
 export async function resetPassword(id: string, password: string) {
@@ -90,8 +106,11 @@ export async function setActive(id: string, isActive: boolean) {
 
 /** Hard delete only while the worker has no recorded time; otherwise deactivate instead. */
 export async function deleteWorker(id: string) {
+  return withAttendanceTransaction(id, async (session) => {
   const u = await findWorker(id);
-  const entries = await mongoose.connection.collection('timeentries').countDocuments({ workerId: u._id }, { limit: 1 });
+  const entries = await mongoose.connection.collection('timeentries').countDocuments({ workerId: u._id }, { limit: 1, session });
   if (entries > 0) throw AppError.conflict('Worker has time entries; deactivate instead of deleting');
+  if (await WorkerIdentity.exists({ accountId: u._id })) throw AppError.conflict('Worker has identities; deactivate instead of deleting');
   await u.deleteOne();
+  });
 }

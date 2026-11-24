@@ -156,7 +156,7 @@ function WorkingCard({ w, serverNow }: { w: Dashboard['currentlyWorking'][number
         <Avatar name={w.name} size="lg" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold text-slate-800 dark:text-white">{w.name}</div>
-          <div className="mt-0.5 truncate text-xs text-slate-500">{w.workType}</div>
+          <div className="mt-0.5 truncate text-xs text-slate-500">{w.identity ? `${w.identity} · ` : ''}{w.workType}</div>
         </div>
         <Badge tone="success"><StatusDot active />Active</Badge>
       </div>
@@ -194,6 +194,7 @@ function ActivityRow({ row, tz }: { row: Dashboard['activity'][number]; tz: stri
             <li key={e.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-xs text-slate-500">
               <span className="min-w-0">
                 <b className="font-semibold text-slate-700 dark:text-slate-200">{e.job}</b> · {e.workType}
+                {e.identity && <span> · {e.identity}</span>}
                 <span className="ml-2 font-mono text-[10px] text-slate-500">{formatTime(e.startedAt, tz)} → {e.endedAt ? formatTime(e.endedAt, tz) : 'Active'}</span>
               </span>
               <span className="font-semibold tabular-nums text-slate-700 dark:text-slate-200">{formatMinutes(e.minutes)}</span>

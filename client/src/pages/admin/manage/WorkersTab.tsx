@@ -1,8 +1,52 @@
 import { useState, type FormEvent } from 'react';
 import {
-  useCreateWorker, useDeleteWorker, useResetPassword, useSetWorkerActive, useUpdateWorker, useWorkers, type Worker,
+  useCreateWorker, useDeleteWorker, useResetPassword, useSetWorkerActive, useUpdateWorker, useWorkers, useWorkerIdentities, useIdentityAction, useDeleteIdentity, type Worker, type WorkerIdentity,
 } from '../../../lib/adminApi';
 import { Avatar, cardHoverCls, ErrorText, FormCard, inputCls, Loading, Modal, primaryBtn, StatusDot } from '../../../components/ui';
+
+function IdentityForm({ accountId, identity, onDone }: { accountId: string; identity?: WorkerIdentity; onDone: () => void }) {
+  const action = useIdentityAction(accountId);
+  const remove = useDeleteIdentity(accountId);
+  const [name, setName] = useState(identity?.name ?? '');
+  const [label, setLabel] = useState(identity?.label ?? '');
+  const [rate, setRate] = useState(identity?.hourlyRate == null ? '' : String(identity.hourlyRate));
+  const save = async (isActive = identity?.isActive ?? true) => {
+    try {
+      await action.mutateAsync({ id: identity?.id, name, label, hourlyRate: rate.trim() ? Number(rate) : null, isActive });
+      onDone();
+    } catch { /* mutation exposes the error below */ }
+  };
+  return <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+    <input aria-label="Identity name" placeholder="Identity name" value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+    <input aria-label="Identity role" placeholder="Role or label" value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} />
+    <input aria-label="Identity hourly rate" placeholder="Hourly rate ($)" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} className={inputCls} />
+    <ErrorText error={action.error ?? remove.error} />
+    <div className="flex gap-3"><button type="button" disabled={!name.trim() || action.isPending} onClick={() => void save()} className={primaryBtn}>Save identity</button>
+      {identity && <button type="button" disabled={action.isPending} onClick={() => void save(!identity.isActive)} className="text-sm text-slate-600">{identity.isActive ? 'Deactivate' : 'Activate'}</button>}
+      {identity && !identity.isLegacy && <button type="button" disabled={remove.isPending} className="text-sm text-red-600" onClick={async () => {
+        if (window.confirm(`Delete ${identity.name}? Identities with attendance must be deactivated instead.`)) {
+          try { await remove.mutateAsync(identity.id); onDone(); } catch { /* shown below */ }
+        }
+      }}>Delete</button>}
+      <button type="button" onClick={onDone} className="text-sm text-slate-500">Cancel</button></div>
+  </div>;
+}
+
+function IdentityManager({ worker }: { worker: Worker }) {
+  const identities = useWorkerIdentities(worker.id);
+  const [editing, setEditing] = useState<WorkerIdentity | 'new' | null>(null);
+  return <div className="space-y-2 border-t border-slate-200 pt-3">
+    <p className="text-sm font-semibold">Additional worker identities</p>
+    <p className="text-xs text-slate-500">The worker signs in using the same account.</p>
+    {identities.isLoading && <Loading />}
+    <ErrorText error={identities.error} />
+    {identities.data?.map((i) => <button type="button" key={i.id} onClick={() => setEditing(i)} className="block w-full rounded border border-slate-200 p-2 text-left text-sm">
+      {i.name}{i.label ? ` · ${i.label}` : ''} {i.hourlyRate == null ? '' : `· $${i.hourlyRate}/hr`} {i.isActive ? '' : '· Inactive'}
+    </button>)}
+    {editing ? <IdentityForm key={editing === 'new' ? 'new' : editing.id} accountId={worker.id} identity={editing === 'new' ? undefined : editing} onDone={() => setEditing(null)} />
+      : <button type="button" onClick={() => setEditing('new')} className="text-sm font-semibold text-blue-600">Add identity</button>}
+  </div>;
+}
 
 function NewWorkerForm({ onClose }: { onClose: () => void }) {
   const create = useCreateWorker();
@@ -56,6 +100,7 @@ function EditWorkerModal({ worker, onClose }: { worker: Worker; onClose: () => v
       <div><label className={label}>Email</label><input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} className={inputCls} /></div>
       <div><label className={label}>Phone</label><input placeholder="Optional" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} className={inputCls} /></div>
       <div><label className={label}>Hourly Rate ($)</label><input inputMode="decimal" value={f.rate} onChange={(e) => setF({ ...f, rate: e.target.value })} className={inputCls} /></div>
+      <IdentityManager worker={worker} />
 
       {resetting ? (
         <div className="space-y-2">

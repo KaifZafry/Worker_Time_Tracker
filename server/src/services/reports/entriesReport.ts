@@ -10,7 +10,7 @@ export async function buildEntriesReport(f: Pick<TimesheetFilters, 'workerId' | 
   const rows: Row[] = [{ kind: 'header', cells: ['Worker', 'Job', 'Work Type', 'Clock In', 'Clock Out', 'Hours', 'Camp Nights', 'Camp $'] }];
   for (const e of done) {
     rows.push({
-      cells: [e.worker.name, e.job.name, e.workType.name, dateTime12(e.startedLocal), dateTime12(e.endedLocal!), { v: Number((e.minutes! / 60).toFixed(2)), fmt: 'hours' }, null, null],
+      cells: [e.identity ? `${e.worker.name} — ${e.identity.name}${e.identity.label ? ` (${e.identity.label})` : ''}` : e.worker.name, e.job.name, e.workType.name, dateTime12(e.startedLocal), dateTime12(e.endedLocal!), { v: Number((e.minutes! / 60).toFixed(2)), fmt: 'hours' }, null, null],
     });
   }
   const total = done.reduce((s, e) => s + e.minutes!, 0);

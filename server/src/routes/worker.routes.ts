@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import { incidentCtrl } from '../controllers/incident.controller.js';
 import { photoUpload } from '../middleware/upload.js';
 import { validateBody } from '../middleware/validate.js';
-import { clockInSchema } from '../validators/worker.validators.js';
+import { clockInSchema, syncEventsSchema } from '../validators/worker.validators.js';
 
 /** Mounted under /api/worker behind requireAuth + requireRole('worker'). */
 export const workerRoutes = Router();
@@ -12,6 +12,7 @@ export const workerRoutes = Router();
 workerRoutes.get('/clock', clockCtrl.status);
 workerRoutes.post('/clock/in', validateBody(clockInSchema), clockCtrl.in);
 workerRoutes.post('/clock/out', clockCtrl.out);
+workerRoutes.post('/clock/sync', validateBody(syncEventsSchema), clockCtrl.sync);
 workerRoutes.post('/clock/discard', clockCtrl.discard);
 workerRoutes.get('/jobs', clockCtrl.jobs);
 workerRoutes.get('/work-types', clockCtrl.workTypes);
