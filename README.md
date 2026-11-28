@@ -167,6 +167,10 @@ cd client && npm test
 
 The client suite (Vitest, Testing Library, jsdom; 13 tests) runs against a mocked `fetch`. It covers the clock flow end to end (job -> work type -> clock in, confirmed clock-out, the under-15-minute rule), the shared modal's focus and keyboard behaviour, and the formatting helpers. The client is also verified by type-checking and building.
 
+An experimental offline attendance flow and its browser test are documented in
+[Offline implementation status](docs/OFFLINE_IMPLEMENTATION_STATUS.md). Review
+the documented recovery and deployment limitations before using it for attendance.
+
 ## Architecture notes
 
 - **Server-authoritative time.** Clock-in and clock-out instants are set by the server; clients cannot supply them. The worker timer is computed from the server's `startedAt` and `serverNow`, corrected for device clock skew.

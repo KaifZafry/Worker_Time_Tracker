@@ -1,4 +1,4 @@
-const CACHE = 'wsn-shell-v1';
+const CACHE = 'wsn-shell-v2';
 
 async function cacheShell(response) {
   const html = await response.clone().text();
@@ -12,6 +12,7 @@ self.addEventListener('install', (event) => {
     const response = await fetch('/', { cache: 'no-store' });
     if (!response.ok) throw new Error('Unable to cache application shell');
     await cacheShell(response);
+    await (await caches.open(CACHE)).addAll(['/manifest.webmanifest', '/wsn-icon.svg', '/wsn-icon-192.png', '/wsn-icon-512.png']);
     await self.skipWaiting();
   })());
 });
@@ -28,6 +29,8 @@ self.addEventListener('fetch', (event) => {
       return response;
     }).catch(async () => (await (await caches.open(CACHE)).match('/')) || Response.error()));
   } else if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
+  } else if (url.pathname === '/manifest.webmanifest' || /^\/wsn-icon(?:-192|-512)?\.(?:svg|png)$/.test(url.pathname)) {
     event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
   }
 });

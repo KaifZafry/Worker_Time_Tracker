@@ -2,6 +2,10 @@ import type { ClockStatus, PickerJob, PickerType } from './workerApi';
 
 export interface OfflineEvent {
   eventId: string;
+  deviceId: string;
+  sessionId: string;
+  sequence: number;
+  serverEntryId?: string;
   action: 'in' | 'out';
   identityId: string;
   jobId: string;
@@ -15,22 +19,83 @@ export interface OfflineSnapshot {
   jobs: PickerJob[];
   types: PickerType[];
   nextSequence: number;
+  deviceId?: string;
   lastRecordedAt?: string;
+  cachedAt?: string;
+  onlineClockInDay?: string;
 }
-interface QueuedEvent extends OfflineEvent { accountId: string; sequence: number }
+// The workday follows the device's local calendar, as displayed to the worker.
+export function localDay(value: string | number): string {
+  const date = new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+interface QueuedEvent extends OfflineEvent { accountId: string }
+export interface AcknowledgedEvent extends OfflineEvent { acknowledgedAt: string; entryId?: string; resolutionId?: string; outcome?: 'accepted' | 'closed' | 'reversed' }
 const DB_NAME = 'wsn-offline-attendance';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
+    const request = indexedDB.open(DB_NAME, 3);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore('accounts', { keyPath: 'accountId' });
-      request.result.createObjectStore('events', { keyPath: 'eventId' }).createIndex('accountId', 'accountId');
+      if (!request.result.objectStoreNames.contains('accounts')) request.result.createObjectStore('accounts', { keyPath: 'accountId' });
+      if (!request.result.objectStoreNames.contains('events')) request.result.createObjectStore('events', { keyPath: 'eventId' }).createIndex('accountId', 'accountId');
+      if (!request.result.objectStoreNames.contains('legacyBackup')) request.result.createObjectStore('legacyBackup', { keyPath: 'eventId' }).createIndex('accountId', 'accountId');
+      if (!request.result.objectStoreNames.contains('acknowledgedEvents')) request.result.createObjectStore('acknowledgedEvents', { keyPath: 'eventId' }).createIndex('accountId', 'accountId');
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error('Offline storage is blocked by another browser tab'));
   });
+}
+
+/** Convert only a complete, unambiguous old stream; retain immutable original rows. */
+export async function recoverLegacyQueue(accountId: string): Promise<number> {
+  const db = await openDb();
+  try {
+    const tx = db.transaction(['accounts', 'events', 'legacyBackup'], 'readwrite');
+    const complete = done(tx);
+    const accountStore = tx.objectStore('accounts');
+    const events = tx.objectStore('events');
+    const snapshot = await result<OfflineSnapshot | undefined>(accountStore.get(accountId));
+    const rows = (await result<QueuedEvent[]>(events.index('accountId').getAll(accountId))).sort((a, b) => a.sequence - b.sequence);
+    const quarantine = async (message: string): Promise<never> => {
+      for (const event of rows.filter((row) => !row.deviceId || !row.sessionId)) tx.objectStore('legacyBackup').put({ ...event, quarantineReason: message });
+      await complete;
+      throw new Error(message);
+    };
+    if (!snapshot || snapshot.clock.active || !rows.length || rows.length % 2) return await quarantine('Only complete, closed legacy sessions can be recovered automatically. Export the records for review.');
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const id = /^[0-9a-f]{24}$/i;
+    for (let i = 0; i < rows.length; i++) {
+      const e = rows[i]!;
+      if (e.deviceId || e.sessionId || !uuid.test(e.eventId) || !id.test(e.identityId) || !id.test(e.jobId) || !id.test(e.workTypeId) || e.identityId === accountId || !snapshot.clock.identities?.some((identity) => identity.id === e.identityId) || typeof e.isTailgate !== 'boolean' || !Number.isSafeInteger(e.sequence) || typeof e.recordedAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(e.recordedAt) || !Number.isFinite(Date.parse(e.recordedAt)) || (i > 0 && (e.sequence <= rows[i - 1]!.sequence || Date.parse(e.recordedAt) < Date.parse(rows[i - 1]!.recordedAt)))) return await quarantine('The legacy queue is mixed, incomplete, or ambiguous. Export the records for review.');
+      if (i % 2 === 0 && e.action !== 'in') return await quarantine('A legacy clock-in is missing. Export the records for review.');
+      if (i % 2 === 1) {
+        const start = rows[i - 1]!;
+        if (e.action !== 'out' || e.identityId !== start.identityId || e.jobId !== start.jobId || e.workTypeId !== start.workTypeId || e.isTailgate !== start.isTailgate || Date.parse(e.recordedAt) <= Date.parse(start.recordedAt)) return await quarantine('A legacy clock-out does not match its clock-in. Export the records for review.');
+      }
+    }
+    const deviceId = crypto.randomUUID();
+    rows.forEach((event, sequence) => {
+      tx.objectStore('legacyBackup').put(event);
+      events.put({ accountId, eventId: event.eventId, action: event.action, identityId: event.identityId, jobId: event.jobId, workTypeId: event.workTypeId, isTailgate: event.isTailgate, recordedAt: event.recordedAt, deviceId, sessionId: rows[sequence - sequence % 2]!.eventId, sequence });
+    });
+    accountStore.put({ ...snapshot, deviceId, nextSequence: rows.length, lastRecordedAt: rows.at(-1)!.recordedAt });
+    await complete;
+    return rows.length;
+  } finally { db.close(); }
+}
+
+export async function exportOfflineBackup(accountId: string) {
+  const db = await openDb();
+  try {
+    const tx = db.transaction(['accounts', 'events', 'legacyBackup', 'acknowledgedEvents']);
+    const [snapshot, events, originals, acknowledged] = await Promise.all([
+      result(tx.objectStore('accounts').get(accountId)), result(tx.objectStore('events').index('accountId').getAll(accountId)), result(tx.objectStore('legacyBackup').index('accountId').getAll(accountId)),
+      result(tx.objectStore('acknowledgedEvents').index('accountId').getAll(accountId)),
+    ]);
+    return { format: 'wsn-attendance-backup-v1', exportedAt: new Date().toISOString(), accountId, snapshot, events, originalLegacyEvents: originals, acknowledgedEvents: acknowledged };
+  } finally { db.close(); }
 }
 function result<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
@@ -48,7 +113,11 @@ export async function saveOfflineSnapshot(snapshot: Omit<OfflineSnapshot, 'nextS
     const accounts = tx.objectStore('accounts');
     const previous = await result<OfflineSnapshot | undefined>(accounts.get(snapshot.accountId));
     const pending = await result(tx.objectStore('events').index('accountId').count(snapshot.accountId));
-    accounts.put({ ...snapshot, clock: pending && previous ? previous.clock : snapshot.clock, nextSequence: previous?.nextSequence ?? 0, lastRecordedAt: previous?.lastRecordedAt });
+    const localActive = previous?.clock.active?.id && previous.clock.active.id.includes('-');
+    const preserveClock = !!((pending || localActive) && previous);
+    const verifiedDay = !preserveClock && snapshot.clock.active && localDay(snapshot.clock.active.startedAt) === localDay(snapshot.clock.serverNow)
+      ? localDay(snapshot.clock.serverNow) : previous?.onlineClockInDay;
+    accounts.put({ ...snapshot, clock: preserveClock ? previous!.clock : snapshot.clock, onlineClockInDay: verifiedDay, cachedAt: preserveClock ? previous!.cachedAt : new Date().toISOString(), nextSequence: previous?.nextSequence ?? 0, deviceId: previous?.deviceId ?? crypto.randomUUID(), lastRecordedAt: previous?.lastRecordedAt });
     await complete;
   } finally { db.close(); }
 }
@@ -73,17 +142,22 @@ export async function queueOfflineEvent(accountId: string, action: 'in' | 'out',
     if (minimumMinutes == null) { tx.abort(); await complete.catch(() => {}); throw new Error('Offline clock settings have not been initialized'); }
     let chosen = selection;
     if (action === 'in') {
+      if (snapshot.onlineClockInDay !== localDay(Date.now())) { tx.abort(); await complete.catch(() => {}); throw new Error('Connect to clock in for the first time today'); }
       if (active || !chosen || !snapshot.clock.identities?.some((i) => i.id === chosen!.identityId) || !snapshot.jobs.some((j) => j.id === chosen!.jobId) || !snapshot.types.some((t) => t.id === chosen!.workTypeId)) {
         tx.abort(); await complete.catch(() => {}); throw new Error('Identity, job, work type, or clock status is unavailable');
       }
     } else {
       if (!active?.identity) { tx.abort(); await complete.catch(() => {}); throw new Error('No locally recorded session is open'); }
+      if (!/^(?:[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.test(active.id)) { tx.abort(); await complete.catch(() => {}); throw new Error('The active session cannot be verified on this device'); }
       if (Date.now() - new Date(active.startedAt).getTime() < active.minimumMinutes * 60_000) { tx.abort(); await complete.catch(() => {}); throw new Error('This session is shorter than the minimum'); }
       chosen = { identityId: active.identity.id, jobId: active.job.id, workTypeId: active.workType.id, isTailgate: active.isTailgate };
     }
     const recordedAt = new Date().toISOString();
     if (snapshot.lastRecordedAt && recordedAt < snapshot.lastRecordedAt) { tx.abort(); await complete.catch(() => {}); throw new Error('Device clock moved backwards; correct it before recording attendance'); }
-    const event: QueuedEvent = { ...chosen!, action, eventId: crypto.randomUUID(), accountId, sequence: snapshot.nextSequence, recordedAt };
+    const eventId = crypto.randomUUID();
+    const deviceId = snapshot.deviceId ?? crypto.randomUUID();
+    const serverEntryId = action === 'out' && !active!.id.includes('-') ? active!.id : undefined;
+    const event: QueuedEvent = { ...chosen!, action, eventId, deviceId, sessionId: action === 'in' ? eventId : serverEntryId ? eventId : active!.id, ...(serverEntryId ? { serverEntryId } : {}), accountId, sequence: snapshot.nextSequence, recordedAt };
     const identity = snapshot.clock.identities?.find((i) => i.id === event.identityId);
     const job = snapshot.jobs.find((j) => j.id === event.jobId);
     const type = snapshot.types.find((t) => t.id === event.workTypeId);
@@ -92,7 +166,7 @@ export async function queueOfflineEvent(accountId: string, action: 'in' | 'out',
       minimumMinutes, canClockOutAt: new Date(Date.parse(recordedAt) + minimumMinutes * 60_000).toISOString(),
       job: job!, workType: type!,
     } };
-    const next = { ...snapshot, clock, nextSequence: snapshot.nextSequence + 1, lastRecordedAt: recordedAt };
+    const next = { ...snapshot, clock, cachedAt: recordedAt, deviceId, nextSequence: snapshot.nextSequence + 1, lastRecordedAt: recordedAt };
     tx.objectStore('events').add(event);
     accounts.put(next);
     await complete;
@@ -104,20 +178,48 @@ export async function pendingOfflineEvents(accountId: string): Promise<OfflineEv
   const db = await openDb();
   try {
     const rows = await result<QueuedEvent[]>(db.transaction('events').objectStore('events').index('accountId').getAll(accountId));
-    return rows.sort((a, b) => a.sequence - b.sequence).map(({ accountId: _accountId, sequence: _sequence, ...event }) => event);
+    return rows.sort((a, b) => a.sequence - b.sequence).map(({ accountId: _accountId, ...event }) => event);
   } finally { db.close(); }
 }
 
-/** Only delete events explicitly acknowledged for this account by the server. */
-export async function acknowledgeOfflineEvents(accountId: string, ids: string[]): Promise<void> {
+/** Archive originals atomically before removing explicitly acknowledged queue entries. */
+export async function acknowledgedOfflineEvents(accountId: string): Promise<AcknowledgedEvent[]> {
   const db = await openDb();
   try {
-    const tx = db.transaction('events', 'readwrite');
+    const rows = await result<(AcknowledgedEvent & { accountId: string })[]>(db.transaction('acknowledgedEvents').objectStore('acknowledgedEvents').index('accountId').getAll(accountId));
+    return rows.sort((a, b) => b.sequence - a.sequence).map(({ accountId: _accountId, ...event }) => event);
+  } finally { db.close(); }
+}
+
+export async function acknowledgeOfflineEvents(accountId: string, ids: string[], acknowledgments: Record<string, { resolutionId?: string; entryId?: string; outcome?: 'accepted' | 'closed' | 'reversed' }> = {}): Promise<void> {
+  const db = await openDb();
+  try {
+    const tx = db.transaction(['events', 'acknowledgedEvents'], 'readwrite');
     const complete = done(tx);
     const store = tx.objectStore('events');
     for (const id of ids) {
       const event = await result<QueuedEvent | undefined>(store.get(id));
-      if (event?.accountId === accountId) store.delete(id);
+      if (event?.accountId === accountId) {
+        tx.objectStore('acknowledgedEvents').put({ ...event, acknowledgedAt: new Date().toISOString(), ...acknowledgments[id] });
+        store.delete(id);
+      }
+    }
+    await complete;
+  } finally { db.close(); }
+}
+
+/** Refresh only already archived, account-scoped acknowledgments. */
+export async function refreshAcknowledgedResolutions(accountId: string, updates: { id: string; entryId: string | null; reversed: boolean }[]): Promise<void> {
+  const db = await openDb();
+  try {
+    const tx = db.transaction('acknowledgedEvents', 'readwrite');
+    const complete = done(tx);
+    const store = tx.objectStore('acknowledgedEvents');
+    const rows = await result<(AcknowledgedEvent & { accountId: string })[]>(store.index('accountId').getAll(accountId));
+    const byId = new Map(updates.map(update => [update.id, update]));
+    for (const row of rows) {
+      const update = row.resolutionId && byId.get(row.resolutionId);
+      if (update) store.put({ ...row, entryId: update.entryId ?? undefined, outcome: update.reversed ? 'reversed' : 'accepted' });
     }
     await complete;
   } finally { db.close(); }

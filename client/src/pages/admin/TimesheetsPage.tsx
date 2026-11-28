@@ -4,6 +4,7 @@ import { Badge, cardCls, EmptyState, ErrorText, inputCls, Loading, Modal, PageHe
 import { useWorkers, useWorkTypes, useWorkerIdentities } from '../../lib/adminApi';
 import { formatDateTime, formatMinutes } from '../../lib/format';
 import { useJobs } from '../../lib/jobsApi';
+import { OfflineReviewPanel } from './OfflineReviewPanel';
 import {
   useAudit, useCreateEntry, useTimesheet, useUpdateEntry,
   type Entry, type EntryPatch, type TimesheetFilters,
@@ -170,6 +171,7 @@ function EntryRow({ e, tz, onEdit }: { e: Entry; tz: string; onEdit: () => void 
       {open && (
         <div className="mx-4 mb-4 space-y-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs text-slate-500 dark:border-white/5 dark:bg-white/[0.03]">
           <div className="flex flex-wrap gap-x-6 gap-y-1">
+            <span>Entry ID: {e.id}</span>
             <span>Rate: {e.hourlyRate == null ? 'not set' : `$${e.hourlyRate.toFixed(2)}/hr`}</span>
             <span>Travel: {e.travelMinutes}m</span>
             <span>Tailgate: {e.isTailgate ? 'Yes' : 'No'}</span>
@@ -249,6 +251,8 @@ export function TimesheetsPage() {
           )}
         </div>
       </PageHeader>
+
+      <OfflineReviewPanel />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <select value={f.workerId} onChange={(e) => setF({ ...f, workerId: e.target.value })} className={selectCls} aria-label="Filter by worker">

@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useState } from 'react';
 import { formatDay, formatHoursDecimal, formatMinutes, formatShortDate, formatTime } from '../../lib/format';
 import { useHistory, type HistoryDay } from '../../lib/historyApi';
+import { useOfflineWorker } from '../../lib/OfflineWorker';
 
 const card = 'rounded-xl border border-worker-line bg-worker-card';
 
@@ -41,12 +42,44 @@ function DayRow({ day, tz, defaultOpen }: { day: HistoryDay; tz: string; default
 
 export function HistoryPage() {
   const history = useHistory();
-  if (history.isLoading) return <p className="pt-20 text-center text-xs text-worker-muted">Loading…</p>;
-  if (history.isError || !history.data) return <p role="alert" className="pt-20 text-center text-xs text-red-400">Could not load your history.</p>;
+  const offline = useOfflineWorker();
+  const local = offline?.events ?? [];
+  const sessions = new Map<string, typeof local>();
+  for (const event of local) {
+    const key = event.sessionId || event.eventId;
+    sessions.set(key, [...(sessions.get(key) ?? []), event]);
+  }
+  const localStatus = offline?.state === 'needs-review' || offline?.state === 'under-review' ? 'Needs review' : offline?.state === 'syncing' ? 'Syncing' : 'Pending';
+  const pending = local.length > 0 && <section className={`${card} space-y-2 p-3`}>
+    <h2 className="text-xs font-bold">Saved on this device · {localStatus}</h2>
+    {[...sessions].map(([sessionId, events]) => {
+      const start = events.find((e) => e.action === 'in');
+      const end = events.find((e) => e.action === 'out');
+      const e = start ?? end!;
+      const minutes = start && end ? Math.max(0, Math.round((Date.parse(end.recordedAt) - Date.parse(start.recordedAt)) / 60_000)) : null;
+      return <div key={sessionId} className="rounded-lg bg-white/5 px-2.5 py-2 text-xs">
+      {offline?.snapshot?.clock.identities?.find((i) => i.id === e.identityId)?.label || 'Worker'}{' · '}
+      {offline?.snapshot?.jobs.find((j) => j.id === e.jobId)?.name || 'Job'}{' · '}
+      {offline?.snapshot?.types.find((t) => t.id === e.workTypeId)?.name || 'Work type'}
+      <div className="mt-1 text-worker-muted">{start ? new Date(start.recordedAt).toLocaleString() : 'Clock-in already uploaded'} → {end ? new Date(end.recordedAt).toLocaleString() : 'Active'}{minutes !== null ? ` · ${formatMinutes(minutes)}` : ''} · {localStatus}</div>
+    </div>; })}
+  </section>;
+  const archive = !!offline?.acknowledged.length && <section className={`${card} space-y-2 p-3`}>
+    <h2 className="text-xs font-bold">Device acknowledgment history</h2>
+    <p className="text-xs text-worker-muted">These are original device events. Server-confirmed attendance appears separately below.</p>
+    {offline.acknowledged.map(event => <div key={event.eventId} className="rounded-lg bg-white/5 px-2.5 py-2 text-xs">
+      {event.action === 'in' ? 'Clock-in' : 'Clock-out'} · {new Date(event.recordedAt).toLocaleString()} · {event.outcome === 'closed' ? 'Administratively closed' : event.outcome === 'reversed' ? 'Correction reversed — needs review' : event.resolutionId ? 'Corrected' : 'Synced'}
+      {event.entryId && <div className="mt-1 text-worker-muted">Confirmed time entry: {event.entryId}</div>}
+    </div>)}
+  </section>;
+  if (history.isLoading && !offline?.snapshot) return <p className="pt-20 text-center text-xs text-worker-muted">Loading…</p>;
+  if (history.isError || !history.data) return <div className="space-y-4">{pending}{archive}<p className="pt-8 text-center text-xs text-worker-muted">Server history is unavailable. Connect to view synchronized entries.</p></div>;
   const h = history.data;
 
   return (
     <div className="space-y-4">
+      {pending}
+      {archive}
       <div className="grid grid-cols-2 gap-3">
         <div className={`${card} p-3`}>
           <div className="text-[9px] uppercase tracking-wide text-worker-muted">This week</div>

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
-  useCreateWorker, useDeleteWorker, useResetPassword, useSetWorkerActive, useUpdateWorker, useWorkers, useWorkerIdentities, useIdentityAction, useDeleteIdentity, type Worker, type WorkerIdentity,
+  useCreateWorker, useDeleteWorker, useResetPassword, useSetWorkerActive, useUpdateWorker, useWorkers, useWorkerIdentities, useIdentityAction, useDeleteIdentity, useVerifyLegacyBaseline, type Worker, type WorkerIdentity,
 } from '../../../lib/adminApi';
 import { Avatar, cardHoverCls, ErrorText, FormCard, inputCls, Loading, Modal, primaryBtn, StatusDot } from '../../../components/ui';
 
@@ -34,12 +34,24 @@ function IdentityForm({ accountId, identity, onDone }: { accountId: string; iden
 
 function IdentityManager({ worker }: { worker: Worker }) {
   const identities = useWorkerIdentities(worker.id);
+  const baseline = useVerifyLegacyBaseline(worker.id);
   const [editing, setEditing] = useState<WorkerIdentity | 'new' | null>(null);
+  const legacy = identities.data?.find((i) => i.isLegacy);
+  const rate = legacy ? legacy.hourlyRate : worker.hourlyRate;
   return <div className="space-y-2 border-t border-slate-200 pt-3">
     <p className="text-sm font-semibold">Additional worker identities</p>
     <p className="text-xs text-slate-500">The worker signs in using the same account.</p>
     {identities.isLoading && <Loading />}
     <ErrorText error={identities.error} />
+    <ErrorText error={baseline.error} />
+    {identities.data && !legacy?.rateHistoryKnownFrom && <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+      <p>Offline use needs an administrator to verify the current legacy rate. Earlier rate history remains unknown.</p>
+      <button type="button" className="mt-2 font-semibold underline" disabled={baseline.isPending} onClick={() => {
+        if (window.confirm(`Verify the current legacy rate as ${rate == null ? 'unset' : `$${rate}/hour`}? This applies from now and does not establish historical rates.`)) void baseline.mutateAsync(rate).catch(() => {});
+      }}>Verify current rate for offline use</button>
+    </div>}
+    {baseline.data && <p className="text-xs text-amber-800">Baseline effective {new Date(baseline.data.effectiveAt).toLocaleString()}. {baseline.data.historicalEntries} earlier entries retain their snapshots; earlier rates may require review.</p>}
+    {legacy?.rateHistoryKnownFrom && <p className="text-xs text-slate-500">Legacy rate history starts {new Date(legacy.rateHistoryKnownFrom).toLocaleString()}; earlier rates are not established.</p>}
     {identities.data?.map((i) => <button type="button" key={i.id} onClick={() => setEditing(i)} className="block w-full rounded border border-slate-200 p-2 text-left text-sm">
       {i.name}{i.label ? ` · ${i.label}` : ''} {i.hourlyRate == null ? '' : `· $${i.hourlyRate}/hr`} {i.isActive ? '' : '· Inactive'}
     </button>)}

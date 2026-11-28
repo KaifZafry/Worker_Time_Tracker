@@ -9,7 +9,7 @@ const timeEntrySchema = new Schema(
     workTypeId: { type: Schema.Types.ObjectId, ref: 'WorkType', required: true },
     // Snapshot of the job's zone at clock-in, used for travel calculation.
     zoneId: { type: Schema.Types.ObjectId, ref: 'Zone', required: true },
-    // Authoritative instants, always set by the server (never accepted from the client). UTC.
+    // UTC instants: server time for online clocks, validated device time for synchronized events.
     startedAt: { type: Date, required: true },
     endedAt: { type: Date, default: null },
     // Tailgate / safety meeting flag. No pay effect (Q13 default).

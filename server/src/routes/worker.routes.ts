@@ -13,6 +13,7 @@ workerRoutes.get('/clock', clockCtrl.status);
 workerRoutes.post('/clock/in', validateBody(clockInSchema), clockCtrl.in);
 workerRoutes.post('/clock/out', clockCtrl.out);
 workerRoutes.post('/clock/sync', validateBody(syncEventsSchema), clockCtrl.sync);
+workerRoutes.post('/clock/resolutions', clockCtrl.resolutionStatus);
 workerRoutes.post('/clock/discard', clockCtrl.discard);
 workerRoutes.get('/jobs', clockCtrl.jobs);
 workerRoutes.get('/work-types', clockCtrl.workTypes);

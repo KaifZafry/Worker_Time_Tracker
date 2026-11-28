@@ -11,6 +11,10 @@ export const clockInSchema = z.object({
 
 export const syncEventsSchema = z.object({ accountId: objectIdSchema, events: z.array(z.object({
   eventId: z.string().uuid(),
+  deviceId: z.string().uuid(),
+  sessionId: z.string().uuid(),
+  serverEntryId: objectIdSchema.optional(),
+  sequence: z.number().int().nonnegative().safe(),
   action: z.enum(['in', 'out']),
   identityId: objectIdSchema,
   jobId: objectIdSchema,

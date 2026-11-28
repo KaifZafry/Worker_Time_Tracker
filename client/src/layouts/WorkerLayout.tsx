@@ -2,6 +2,9 @@ import { Clock, ListTodo, Settings } from 'lucide-react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { useRealtime } from '../lib/realtime';
+import { OfflineWorkerProvider, useOfflineWorker } from '../lib/OfflineWorker';
+import { exportOfflineBackup, recoverLegacyQueue } from '../lib/offlineAttendance';
+import { useState } from 'react';
 
 const TABS = [
   { to: '/worker', label: 'Clock', icon: Clock, end: true },
@@ -9,13 +12,28 @@ const TABS = [
 ];
 
 export function WorkerLayout() {
+  const { user } = useAuth();
+  return user ? <OfflineWorkerProvider key={user.id} accountId={user.id}><WorkerShell /></OfflineWorkerProvider> : null;
+}
+
+function WorkerShell() {
   const { logout } = useAuth();
+  const offline = useOfflineWorker();
+  const [recoveryError, setRecoveryError] = useState('');
   const navigate = useNavigate();
   useRealtime();
 
   const signOut = async () => {
     await logout();
     navigate('/login', { replace: true });
+  };
+
+  const exportPending = async () => {
+    if (!offline?.snapshot) return;
+    const backup = await exportOfflineBackup(offline.snapshot.accountId);
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a'); link.href = url; link.download = 'wsn-pending-attendance.json'; link.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -30,11 +48,24 @@ export function WorkerLayout() {
           <button aria-label="Settings" disabled className="cursor-default opacity-80">
             <Settings size={16} />
           </button>
-          <button onClick={signOut} className="hover:text-white">
+          <button onClick={signOut} disabled={!offline?.reachable} title={!offline?.reachable ? 'Connect to sign out securely' : undefined} className="hover:text-white disabled:opacity-50">
             Sign out
           </button>
         </div>
       </header>
+
+      <div role="status" className="border-b border-white/5 px-4 py-2 text-center text-xs text-worker-muted">
+        {offline?.reachable ? 'Online' : 'Offline'} · {offline?.state === 'syncing' ? 'Synchronizing' : offline?.state === 'needs-review' ? 'Needs review — rejected attendance remains saved on this device' : offline?.state === 'under-review' ? 'Under review — attendance remains saved on this device' : offline?.state === 'authentication-required' ? 'Sign in again to synchronize' : offline?.state === 'failed' ? 'Synchronization failed' : offline?.events.length ? 'Saved on this device · Pending synchronization' : offline?.state === 'closed' ? 'Administratively closed — acknowledgment received' : offline?.state === 'resolved' ? 'Corrected — acknowledgment received' : offline?.state === 'synced' ? 'Synchronized' : 'Checking synchronization'} · {offline?.events.length ?? 0} pending events
+        {(offline?.state === 'needs-review' || offline?.state === 'under-review') && <>
+          <button className="ml-2 underline" onClick={() => window.dispatchEvent(new Event('wsn-sync-retry'))}>Retry synchronization</button>
+          <button className="ml-2 underline" onClick={() => void exportPending().catch(() => setRecoveryError('Could not export the records. They remain on this device.'))}>Download pending records for review</button>
+          {offline.events.some((event) => !event.deviceId || !event.sessionId) && <button className="ml-2 underline" onClick={async () => {
+            try { setRecoveryError(''); await recoverLegacyQueue(offline.snapshot!.accountId); window.dispatchEvent(new Event('wsn-legacy-recovered')); }
+            catch (error) { setRecoveryError(error instanceof Error ? error.message : 'Recovery failed; records remain on this device.'); }
+          }}>Recover compatible legacy records</button>}
+        </>}
+        {recoveryError && <p role="alert" className="mt-1 text-red-300">{recoveryError}</p>}
+      </div>
 
       <main className="mx-auto flex w-full max-w-md flex-1 flex-col px-4 py-6">
         <Outlet />

@@ -5,6 +5,8 @@ import { workerHistory } from '../services/history.service.js';
 import { historyQuerySchema } from '../validators/timesheet.validators.js';
 import { syncAttendance } from '../services/attendanceSync.service.js';
 import { AppError } from '../utils/AppError.js';
+import { OfflineResolution } from '../models/OfflineResolution.js';
+import { z } from 'zod';
 
 export const clockCtrl = {
   status: asyncHandler(async (req, res) => res.json(await clock.getClockStatus(req.user!))),
@@ -13,6 +15,11 @@ export const clockCtrl = {
   sync: asyncHandler(async (req, res) => {
     if (req.body.accountId !== req.user!.id) throw AppError.forbidden('Queued attendance belongs to another account');
     res.json(await syncAttendance(req.user!, req.body.events));
+  }),
+  resolutionStatus: asyncHandler(async (req, res) => {
+    const { ids } = z.object({ ids: z.array(z.string().regex(/^[0-9a-f]{24}$/i)).max(100) }).strict().parse(req.body);
+    const resolutions = await OfflineResolution.find({ _id: { $in: ids }, accountId: req.user!._id }).lean();
+    res.json({ resolutions: resolutions.map(r => ({ id: r._id.toString(), entryId: r.reversedAt ? null : r.entryId.toString(), reversed: !!r.reversedAt })) });
   }),
   discard: asyncHandler(async (req, res) => res.json(await clock.discardSession(req.user!))),
   jobs: asyncHandler(async (req, res) => res.json({ jobs: await clock.pickerJobs(req.user!) })),

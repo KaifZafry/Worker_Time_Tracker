@@ -12,6 +12,7 @@ import { emitToAdmins, emitToUser } from './realtime.service.js';
 import { withAttendanceTransaction } from './attendanceTransaction.service.js';
 import { assertNoAttendanceOverlap } from './attendanceOverlap.service.js';
 import { rateAt } from './identityRate.service.js';
+import { OfflineResolution } from '../models/OfflineResolution.js';
 
 const MAX_ENTRY_MS = 7 * 24 * 3_600_000;
 const DEFAULT_RANGE_DAYS = 14;
@@ -238,6 +239,7 @@ async function updateEntryTransaction(
   const tz = await getOrgTimezone();
   const entry = await TimeEntry.findOne({ _id: id, voidedAt: null });
   if (!entry) throw AppError.notFound('Entry not found');
+  if (await OfflineResolution.exists({ entryId: entry._id })) throw AppError.conflict('This entry is linked to a final offline reconciliation and cannot be edited');
   const prevUpdatedAt = (entry as unknown as { updatedAt: Date }).updatedAt;
 
   const oldJob = await Job.findById(entry.jobId, 'name').lean();

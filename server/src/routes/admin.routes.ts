@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { holidayCtrl, identityCtrl, workerCtrl, workTypeCtrl, zoneCtrl } from '../controllers/admin.controller.js';
+import { holidayCtrl, identityCtrl, workerCtrl, workTypeCtrl, zoneCtrl, offlineReviewCtrl } from '../controllers/admin.controller.js';
 import { dashboardCtrl, incidentCtrl } from '../controllers/incident.controller.js';
 import { jobCtrl } from '../controllers/job.controller.js';
 import { timesheetCtrl } from '../controllers/timesheet.controller.js';
@@ -10,6 +10,12 @@ import * as s from '../validators/admin.validators.js';
 
 /** Mounted under /api/admin behind requireAuth + requireRole('admin'). */
 export const adminRoutes = Router();
+adminRoutes.get('/offline-review', offlineReviewCtrl.list);
+adminRoutes.post('/offline-review/:id/review', offlineReviewCtrl.review);
+adminRoutes.post('/offline-review/:id/resolve', offlineReviewCtrl.resolve);
+adminRoutes.post('/offline-review/:id/close', offlineReviewCtrl.close);
+adminRoutes.post('/offline-resolutions/:id/reverse', offlineReviewCtrl.reverse);
+adminRoutes.post('/offline-resolutions/:id/replace', offlineReviewCtrl.replace);
 
 adminRoutes.get('/work-types', workTypeCtrl.list);
 adminRoutes.post('/work-types', v(s.workTypeCreateSchema), workTypeCtrl.create);
@@ -23,6 +29,7 @@ adminRoutes.post('/workers/:id/deactivate', workerCtrl.deactivate);
 adminRoutes.post('/workers/:id/activate', workerCtrl.activate);
 adminRoutes.delete('/workers/:id', workerCtrl.remove);
 adminRoutes.get('/workers/:id/identities', identityCtrl.list);
+adminRoutes.post('/workers/:id/identities/verify-legacy', identityCtrl.verifyLegacy);
 adminRoutes.post('/workers/:id/identities', v(s.identityCreateSchema), identityCtrl.create);
 adminRoutes.patch('/workers/:id/identities/:identityId', v(s.identityUpdateSchema), identityCtrl.update);
 adminRoutes.delete('/workers/:id/identities/:identityId', identityCtrl.remove);

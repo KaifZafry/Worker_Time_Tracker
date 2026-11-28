@@ -6,8 +6,38 @@ import * as workers from '../services/worker.service.js';
 import * as zones from '../services/zone.service.js';
 import * as holidays from '../services/holiday.service.js';
 import * as identities from '../services/workerIdentity.service.js';
+import { z } from 'zod';
+import * as offlineReview from '../services/offlineReview.service.js';
 
 const id = (req: Request) => parseId(req.params.id);
+
+export const offlineReviewCtrl = {
+  list: asyncHandler(async (req, res) => {
+    const objectId = z.string().regex(/^[0-9a-f]{24}$/i);
+    const filters = z.object({ page: z.coerce.number().int().min(1).max(100000).optional(), status: z.enum(['outstanding', 'all', 'pending', 'reviewed', 'resolved', 'reversed', 'synced', 'closed']).optional(), workerId: objectId.optional(), identityId: objectId.optional(), from: z.string().datetime().optional(), to: z.string().datetime().optional() }).strict().parse(req.query);
+    res.json(await offlineReview.listOfflineReview(filters));
+  }),
+  review: asyncHandler(async (req, res) => {
+    const body = z.object({ note: z.string().trim().min(1).max(500), correctionEntryId: z.string().regex(/^[0-9a-f]{24}$/i).optional() }).strict().parse(req.body);
+    res.json(await offlineReview.reviewOfflineItem(id(req), req.user!.id, body.note, body.correctionEntryId));
+  }),
+  resolve: asyncHandler(async (req, res) => {
+    const body = z.object({ note: z.string().trim().min(1).max(500), correctionEntryId: z.string().regex(/^[0-9a-f]{24}$/i) }).strict().parse(req.body);
+    res.json(await offlineReview.resolveOfflineItem(id(req), req.user!.id, body.note, body.correctionEntryId));
+  }),
+  close: asyncHandler(async (req, res) => {
+    const body = z.object({ note: z.string().trim().min(1).max(500) }).strict().parse(req.body);
+    res.json(await offlineReview.closeOfflineItem(id(req), req.user!.id, body.note));
+  }),
+  reverse: asyncHandler(async (req, res) => {
+    const body = z.object({ note: z.string().trim().min(1).max(500), expectedEntryId: z.string().regex(/^[0-9a-f]{24}$/i) }).strict().parse(req.body);
+    res.json(await offlineReview.reverseOfflineResolution(id(req), req.user!.id, body.note, body.expectedEntryId));
+  }),
+  replace: asyncHandler(async (req, res) => {
+    const body = z.object({ note: z.string().trim().min(1).max(500), correctionEntryId: z.string().regex(/^[0-9a-f]{24}$/i) }).strict().parse(req.body);
+    res.json(await offlineReview.replaceOfflineResolution(id(req), req.user!.id, body.note, body.correctionEntryId));
+  }),
+};
 
 export const workTypeCtrl = {
   list: asyncHandler(async (_req, res) => res.json({ workTypes: await workTypes.listWorkTypes() })),
@@ -33,6 +63,10 @@ export const workerCtrl = {
 };
 
 export const identityCtrl = {
+  verifyLegacy: asyncHandler(async (req, res) => {
+    const body = z.object({ hourlyRate: z.number().min(0).max(100000).nullable() }).strict().parse(req.body);
+    res.json(await identities.verifyLegacyBaseline(id(req), req.user!.id, body.hourlyRate));
+  }),
   list: asyncHandler(async (req, res) => res.json({ identities: await identities.listIdentities(id(req)) })),
   create: asyncHandler(async (req, res) => res.status(201).json({ identity: await identities.createIdentity(id(req), req.body) })),
   update: asyncHandler(async (req, res) => res.json({ identity: await identities.updateIdentity(id(req), parseId(req.params.identityId), req.body) })),

@@ -3,10 +3,12 @@ import { WorkerIdentity } from '../models/WorkerIdentity.js';
 import { TimeEntry } from '../models/TimeEntry.js';
 import { AppError } from '../utils/AppError.js';
 import { withAttendanceTransaction } from './attendanceTransaction.service.js';
+import { IdentityRateBaselineAudit } from '../models/IdentityRateBaselineAudit.js';
 
 const dto = (i: InstanceType<typeof WorkerIdentity>) => ({
   id: i.id as string, accountId: i.accountId.toString(), name: i.name, label: i.label ?? '',
   hourlyRate: i.hourlyRateCents == null ? null : i.hourlyRateCents / 100, isActive: i.isActive, isLegacy: i.isLegacy,
+  rateHistoryKnownFrom: i.rateHistory.length ? new Date(Math.min(...i.rateHistory.map((v) => v.effectiveAt.getTime()))).toISOString() : null,
 });
 const cents = (rate: number | null) => rate == null ? null : Math.round(rate * 100);
 
@@ -14,6 +16,23 @@ async function account(id: string) {
   const user = await User.findOne({ _id: id, role: 'worker' });
   if (!user) throw AppError.notFound('Worker not found');
   return user;
+}
+
+/** An administrator confirms today's configured rate; earlier history remains unknown. */
+export async function verifyLegacyBaseline(accountId: string, adminId: string, confirmedRate: number | null) {
+  return withAttendanceTransaction(accountId, async () => {
+    const user = await account(accountId);
+    let identity = await WorkerIdentity.findOne({ accountId, isLegacy: true });
+    const current = identity ? identity.hourlyRateCents ?? null : user.hourlyRateCents ?? null;
+    if (cents(confirmedRate) !== current) throw AppError.conflict('The configured rate changed; reload and verify it again');
+    if (identity?.rateHistory.length) throw AppError.conflict('This identity already has a rate history');
+    const effectiveAt = new Date();
+    if (!identity) identity = await WorkerIdentity.create({ accountId, name: user.name, isLegacy: true, isActive: user.isActive, hourlyRateCents: current, rateHistory: [{ effectiveAt, hourlyRateCents: current }] });
+    else { identity.rateHistory.push({ effectiveAt, hourlyRateCents: current }); await identity.save(); }
+    await IdentityRateBaselineAudit.create({ accountId, identityId: identity._id, verifiedBy: adminId, effectiveAt, hourlyRateCents: current });
+    const historicalEntries = await TimeEntry.countDocuments({ workerId: accountId, startedAt: { $lt: effectiveAt }, $or: [{ identityId: null }, { identityId: identity._id }] });
+    return { identity: dto(identity), historicalEntries, effectiveAt: effectiveAt.toISOString() };
+  });
 }
 
 export async function listIdentities(accountId: string) {

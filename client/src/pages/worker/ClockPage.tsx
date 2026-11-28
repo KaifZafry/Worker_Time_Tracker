@@ -17,7 +17,7 @@ export function formatElapsed(ms: number) {
   return `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
 }
 
-const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : e ? 'Something went wrong' : null);
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : e ? 'Something went wrong' : null);
 
 function IdentityCards({ identities, activeId, onClockIn, onClockOut, elapsed, job, busy }: {
   identities: { id: string; name: string; label: string }[]; activeId?: string;
@@ -101,8 +101,8 @@ function TypeStep({ onStart, onBack, busy, error }: {
   );
 }
 
-function ShortEntryDialog({ minutes, minimum, onKeep, onDiscard, busy, error }: {
-  minutes: number; minimum: number; onKeep: () => void; onDiscard: () => void; busy: boolean; error: string | null;
+function ShortEntryDialog({ minutes, minimum, onKeep, onDiscard, busy, error, local }: {
+  minutes: number; minimum: number; onKeep: () => void; onDiscard: () => void; busy: boolean; error: string | null; local?: boolean;
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center">
@@ -110,15 +110,15 @@ function ShortEntryDialog({ minutes, minimum, onKeep, onDiscard, busy, error }: 
         <h2 className="text-sm font-bold">Session under {minimum} minutes</h2>
         <p className="mt-2 text-xs leading-relaxed text-worker-muted">
           You have worked {minutes} min. Sessions shorter than {minimum} minutes can&apos;t be saved. Keep working
-          until {minimum} minutes, or discard this session so it is not counted.
+          until {minimum} minutes{local ? '.' : ', or discard this session so it is not counted.'}
         </p>
         {error && <p role="alert" className="mt-2 text-xs text-red-400">{error}</p>}
         <div className="mt-4 space-y-2">
           <button onClick={onKeep} className="w-full rounded-lg bg-white py-2.5 text-sm font-bold text-slate-900">Keep working</button>
-          <button onClick={onDiscard} disabled={busy}
+          {!local && <button onClick={onDiscard} disabled={busy}
             className="w-full rounded-lg border border-red-500/40 py-2.5 text-sm font-semibold text-red-400 disabled:opacity-50">
             Discard session (not counted)
-          </button>
+          </button>}
         </div>
       </div>
     </div>
@@ -203,6 +203,7 @@ function ActiveView({ status }: { status: ClockStatus }) {
       {showShort && (
         <ShortEntryDialog
           minutes={Math.floor(elapsed / 60_000)} minimum={active.minimumMinutes} busy={discard.isPending}
+          local={active.id.includes('-')}
           error={errMsg(discard.error)} onKeep={() => setShowShort(false)}
           onDiscard={() => discard.mutate(undefined, { onSuccess: () => setShowShort(false) })}
         />
@@ -240,6 +241,7 @@ export function ClockPage() {
   return (
     <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
       <p className="text-xs text-worker-muted">Ready to start?</p>
+      <p className="mt-2 text-xs text-worker-muted">Connect for your first clock-in each day. Later clock-ins and clock-outs can be saved offline on this device.</p>
       {(status.data.identities?.length ?? 0) > 1 ? <IdentityCards identities={status.data.identities!}
         onClockIn={(id) => { setIdentityId(id); clockIn.reset(); setStep('job'); }} /> :
         status.data.identities?.length === 0 ? null : <button onClick={() => { setIdentityId(status.data!.identities?.[0]?.id); clockIn.reset(); setStep('job'); }}

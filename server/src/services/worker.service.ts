@@ -5,6 +5,7 @@ import { hashPassword } from './auth.service.js';
 import { currentYear, sickDaysUsed } from './sick.service.js';
 import { withAttendanceTransaction } from './attendanceTransaction.service.js';
 import { WorkerIdentity } from '../models/WorkerIdentity.js';
+import { OfflineReview } from '../models/OfflineReview.js';
 
 export function toWorkerDto(u: UserDoc, sickDaysUsed = 0) {
   return {
@@ -111,6 +112,7 @@ export async function deleteWorker(id: string) {
   const entries = await mongoose.connection.collection('timeentries').countDocuments({ workerId: u._id }, { limit: 1, session });
   if (entries > 0) throw AppError.conflict('Worker has time entries; deactivate instead of deleting');
   if (await WorkerIdentity.exists({ accountId: u._id })) throw AppError.conflict('Worker has identities; deactivate instead of deleting');
+  if (await OfflineReview.exists({ accountId: u._id })) throw AppError.conflict('Worker has offline attendance reviews; deactivate instead of deleting');
   await u.deleteOne();
   });
 }

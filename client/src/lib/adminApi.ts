@@ -9,10 +9,15 @@ export interface Worker {
 export interface Zone { id: string; name: string }
 export interface TravelTime { zoneAId: string; zoneBId: string; minutes: number }
 export interface Holiday { id: string; date: string; label: string }
-export interface WorkerIdentity { id: string; accountId: string; name: string; label: string; hourlyRate: number | null; isActive: boolean; isLegacy: boolean }
+export interface WorkerIdentity { id: string; accountId: string; name: string; label: string; hourlyRate: number | null; isActive: boolean; isLegacy: boolean; rateHistoryKnownFrom?: string | null }
 export const useWorkerIdentities = (accountId: string) => useQuery({ queryKey: ['admin', 'identities', accountId],
   enabled: !!accountId,
   queryFn: async () => (await api<{ identities: WorkerIdentity[] }>(`/admin/workers/${accountId}/identities`)).identities });
+export function useVerifyLegacyBaseline(accountId: string) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (hourlyRate: number | null) => api<{ effectiveAt: string; historicalEntries: number }>(`/admin/workers/${accountId}/identities/verify-legacy`, { method: 'POST', body: { hourlyRate } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'identities', accountId] }) });
+}
 export function useIdentityAction(accountId: string) {
   const qc = useQueryClient();
   return useMutation({ mutationFn: (v: { id?: string; name: string; label: string; hourlyRate: number | null; isActive?: boolean }) => {
