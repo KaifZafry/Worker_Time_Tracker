@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
@@ -16,29 +16,18 @@ function setup() {
   return renderHook(() => useClockIn(), { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
 }
 beforeEach(() => { vi.clearAllMocks(); mocks.pending.mockResolvedValue([]); mocks.save.mockResolvedValue(undefined); });
-describe('daily offline clock-in', () => {
-  it('confirms the first clock-in with the server and caches it', async () => {
-    const clock = { active: { id: 'server-entry' } };
-    mocks.worker.mockReturnValue({ snapshot, record: mocks.record }); mocks.api.mockResolvedValue(clock);
-    const { result } = setup();
-    await result.current.mutateAsync(body);
-    expect(mocks.api).toHaveBeenCalledWith('/worker/clock/in', { method: 'POST', body });
-    expect(mocks.save).toHaveBeenCalledWith({ accountId: 'account', clock, jobs: [], types: [] });
-    expect(mocks.record).not.toHaveBeenCalled();
-  });
-  it('queues subsequent clock-ins on the device', async () => {
-    mocks.worker.mockReturnValue({ snapshot: { ...snapshot, onlineClockInDay: 'today' }, record: mocks.record });
+describe('offline clock-in', () => {
+  it('queues the first clock-in after the online snapshot is initialized', async () => {
+    mocks.worker.mockReturnValue({ snapshot, record: mocks.record });
     mocks.record.mockResolvedValue({ active: null });
     const { result } = setup();
     await result.current.mutateAsync(body);
     expect(mocks.record).toHaveBeenCalledWith('in', body);
     expect(mocks.api).not.toHaveBeenCalled();
   });
-  it('does not start a new day while older events are pending', async () => {
-    mocks.worker.mockReturnValue({ snapshot, record: mocks.record }); mocks.pending.mockResolvedValue([{ eventId: 'pending' }]);
+  it('requires initialization before recording', async () => {
+    mocks.worker.mockReturnValue({});
     const { result } = setup();
-    await expect(result.current.mutateAsync(body)).rejects.toThrow('sync pending attendance');
-    await waitFor(() => expect(result.current.isError).toBe(true));
-    expect(mocks.api).not.toHaveBeenCalled();
+    await expect(result.current.mutateAsync(body)).rejects.toThrow('initializing');
   });
 });

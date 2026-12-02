@@ -93,6 +93,18 @@ describe('ClockPage (working)', () => {
     expect(within(activeCard).getByRole('button', { name: 'Clock Out' })).toBeEnabled();
     expect(within(otherCard).getByRole('button', { name: 'Clock In' })).toBeDisabled();
   });
+  it('offers short-session discard for the second locally recorded identity', async () => {
+    const status = activeSince(5);
+    const identity = { id: 'b', name: 'John', label: 'Operator' };
+    mockApi({ 'GET /worker/clock': { ...status,
+      identities: [{ id: 'a', name: 'John', label: 'Carpenter' }, identity],
+      active: { ...status.active, id: 'b78d2242-447f-481b-815c-719559ba3b5b', identity } } });
+    const user = userEvent.setup();
+    renderWithProviders(<ClockPage />);
+    const card = await screen.findByRole('region', { name: 'John, Operator' });
+    await user.click(within(card).getByRole('button', { name: 'Clock Out' }));
+    expect(within(screen.getByRole('alertdialog', { name: 'Session too short' })).getByRole('button', { name: /Discard session/ })).toBeEnabled();
+  });
   it('asks for confirmation before clocking out, and cancelling sends nothing', async () => {
     const calls = mockApi({ 'GET /worker/clock': activeSince(60), 'POST /worker/clock/out': idle });
     const user = userEvent.setup();

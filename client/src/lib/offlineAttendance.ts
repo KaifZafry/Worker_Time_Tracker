@@ -6,7 +6,7 @@ export interface OfflineEvent {
   sessionId: string;
   sequence: number;
   serverEntryId?: string;
-  action: 'in' | 'out';
+  action: 'in' | 'out' | 'discard';
   identityId: string;
   jobId: string;
   workTypeId: string;
@@ -115,8 +115,7 @@ export async function saveOfflineSnapshot(snapshot: Omit<OfflineSnapshot, 'nextS
     const pending = await result(tx.objectStore('events').index('accountId').count(snapshot.accountId));
     const localActive = previous?.clock.active?.id && previous.clock.active.id.includes('-');
     const preserveClock = !!((pending || localActive) && previous);
-    const verifiedDay = !preserveClock && snapshot.clock.active && localDay(snapshot.clock.active.startedAt) === localDay(snapshot.clock.serverNow)
-      ? localDay(snapshot.clock.serverNow) : previous?.onlineClockInDay;
+    const verifiedDay = localDay(snapshot.clock.serverNow);
     accounts.put({ ...snapshot, clock: preserveClock ? previous!.clock : snapshot.clock, onlineClockInDay: verifiedDay, cachedAt: preserveClock ? previous!.cachedAt : new Date().toISOString(), nextSequence: previous?.nextSequence ?? 0, deviceId: previous?.deviceId ?? crypto.randomUUID(), lastRecordedAt: previous?.lastRecordedAt });
     await complete;
   } finally { db.close(); }
@@ -129,7 +128,7 @@ export async function readOfflineSnapshot(accountId: string): Promise<OfflineSna
 }
 
 /** Commit the event and resulting clock state together, including across competing tabs. */
-export async function queueOfflineEvent(accountId: string, action: 'in' | 'out', selection?: { identityId: string; jobId: string; workTypeId: string; isTailgate: boolean }): Promise<OfflineSnapshot> {
+export async function queueOfflineEvent(accountId: string, action: 'in' | 'out' | 'discard', selection?: { identityId: string; jobId: string; workTypeId: string; isTailgate: boolean }): Promise<OfflineSnapshot> {
   const db = await openDb();
   try {
     const tx = db.transaction(['accounts', 'events'], 'readwrite');
@@ -142,26 +141,27 @@ export async function queueOfflineEvent(accountId: string, action: 'in' | 'out',
     if (minimumMinutes == null) { tx.abort(); await complete.catch(() => {}); throw new Error('Offline clock settings have not been initialized'); }
     let chosen = selection;
     if (action === 'in') {
-      if (snapshot.onlineClockInDay !== localDay(Date.now())) { tx.abort(); await complete.catch(() => {}); throw new Error('Connect to clock in for the first time today'); }
       if (active || !chosen || !snapshot.clock.identities?.some((i) => i.id === chosen!.identityId) || !snapshot.jobs.some((j) => j.id === chosen!.jobId) || !snapshot.types.some((t) => t.id === chosen!.workTypeId)) {
         tx.abort(); await complete.catch(() => {}); throw new Error('Identity, job, work type, or clock status is unavailable');
       }
     } else {
       if (!active?.identity) { tx.abort(); await complete.catch(() => {}); throw new Error('No locally recorded session is open'); }
       if (!/^(?:[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.test(active.id)) { tx.abort(); await complete.catch(() => {}); throw new Error('The active session cannot be verified on this device'); }
-      if (Date.now() - new Date(active.startedAt).getTime() < active.minimumMinutes * 60_000) { tx.abort(); await complete.catch(() => {}); throw new Error('This session is shorter than the minimum'); }
+      const elapsed = Date.now() - new Date(active.startedAt).getTime();
+      if (action === 'out' && elapsed < active.minimumMinutes * 60_000) { tx.abort(); await complete.catch(() => {}); throw new Error('This session is shorter than the minimum'); }
+      if (action === 'discard' && (elapsed < 0 || elapsed >= active.minimumMinutes * 60_000)) { tx.abort(); await complete.catch(() => {}); throw new Error('Only short sessions can be discarded'); }
       chosen = { identityId: active.identity.id, jobId: active.job.id, workTypeId: active.workType.id, isTailgate: active.isTailgate };
     }
     const recordedAt = new Date().toISOString();
     if (snapshot.lastRecordedAt && recordedAt < snapshot.lastRecordedAt) { tx.abort(); await complete.catch(() => {}); throw new Error('Device clock moved backwards; correct it before recording attendance'); }
     const eventId = crypto.randomUUID();
     const deviceId = snapshot.deviceId ?? crypto.randomUUID();
-    const serverEntryId = action === 'out' && !active!.id.includes('-') ? active!.id : undefined;
+    const serverEntryId = action !== 'in' && !active!.id.includes('-') ? active!.id : undefined;
     const event: QueuedEvent = { ...chosen!, action, eventId, deviceId, sessionId: action === 'in' ? eventId : serverEntryId ? eventId : active!.id, ...(serverEntryId ? { serverEntryId } : {}), accountId, sequence: snapshot.nextSequence, recordedAt };
     const identity = snapshot.clock.identities?.find((i) => i.id === event.identityId);
     const job = snapshot.jobs.find((j) => j.id === event.jobId);
     const type = snapshot.types.find((t) => t.id === event.workTypeId);
-    const clock = { ...snapshot.clock, serverNow: recordedAt, active: action === 'out' ? null : {
+    const clock = { ...snapshot.clock, serverNow: recordedAt, active: action !== 'in' ? null : {
       id: event.eventId, identity, startedAt: recordedAt, isTailgate: event.isTailgate, travelMinutes: 0,
       minimumMinutes, canClockOutAt: new Date(Date.parse(recordedAt) + minimumMinutes * 60_000).toISOString(),
       job: job!, workType: type!,

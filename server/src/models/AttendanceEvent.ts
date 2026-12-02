@@ -8,7 +8,7 @@ const schema = new Schema({
   sequence: { type: Number, min: 0 },
   payloadHash: { type: String, required: true },
   resolutionId: { type: Schema.Types.ObjectId, ref: 'OfflineResolution', default: null },
-  action: { type: String, enum: ['in', 'out'], required: true },
+  action: { type: String, enum: ['in', 'out', 'discard'], required: true },
   recordedAt: { type: Date, required: true },
   receivedAt: { type: Date, required: true },
   entryId: { type: Schema.Types.ObjectId, ref: 'TimeEntry', default: null },

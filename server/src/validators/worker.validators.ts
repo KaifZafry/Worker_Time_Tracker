@@ -15,7 +15,7 @@ export const syncEventsSchema = z.object({ accountId: objectIdSchema, events: z.
   sessionId: z.string().uuid(),
   serverEntryId: objectIdSchema.optional(),
   sequence: z.number().int().nonnegative().safe(),
-  action: z.enum(['in', 'out']),
+  action: z.enum(['in', 'out', 'discard']),
   identityId: objectIdSchema,
   jobId: objectIdSchema,
   workTypeId: objectIdSchema,

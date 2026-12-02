@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from './api';
+import { api } from './api';
 import { useOfflineWorker } from './OfflineWorker';
-import { localDay, pendingOfflineEvents, saveOfflineSnapshot } from './offlineAttendance';
 
 export interface SickSummary { allowed: number; used: number; remaining: number; recordedToday: boolean }
 export interface ClockStatus {
@@ -60,17 +59,6 @@ export function useClockIn() {
     networkMode: 'always',
     mutationFn: async (body: { jobId: string; workTypeId: string; isTailgate: boolean; identityId?: string }) => {
       if (offline?.snapshot) {
-        if (offline.snapshot.onlineClockInDay !== localDay(Date.now())) {
-          if ((await pendingOfflineEvents(offline.snapshot.accountId)).length) throw new Error('Connect and sync pending attendance before starting a new day');
-          let clock: ClockStatus;
-          try { clock = await api<ClockStatus>('/worker/clock/in', { method: 'POST', body }); }
-          catch (error) {
-            if (error instanceof ApiError) throw error;
-            throw new Error('Connect to clock in for the first time today. If the request was interrupted, check your clock status before trying again.');
-          }
-          await saveOfflineSnapshot({ accountId: offline.snapshot.accountId, clock, jobs: offline.snapshot.jobs, types: offline.snapshot.types });
-          return clock;
-        }
         const identityId = body.identityId ?? offline.snapshot.clock.identities?.[0]?.id;
         if (!identityId) throw new Error('No authorized identity is available offline');
         // Virtual legacy identities do not have verifiable effective-dated rates.
@@ -102,9 +90,11 @@ export function useClockOut() {
 
 export function useDiscardSession() {
   const qc = useQueryClient();
+  const offline = useOfflineWorker();
   return useMutation({
-    mutationFn: () => api<ClockStatus>('/worker/clock/discard', { method: 'POST' }),
-    onSuccess: (s) => qc.setQueryData(CLOCK_KEY, s),
+    networkMode: 'always',
+    mutationFn: () => offline?.snapshot ? offline.record('discard') : api<ClockStatus>('/worker/clock/discard', { method: 'POST' }),
+    onSuccess: (s) => { qc.setQueryData(CLOCK_KEY, s); window.dispatchEvent(new Event('wsn-attendance-saved')); },
     onError: () => qc.invalidateQueries({ queryKey: CLOCK_KEY }),
   });
 }

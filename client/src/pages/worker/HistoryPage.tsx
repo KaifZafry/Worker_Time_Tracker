@@ -54,21 +54,21 @@ export function HistoryPage() {
     <h2 className="text-xs font-bold">Saved on this device · {localStatus}</h2>
     {[...sessions].map(([sessionId, events]) => {
       const start = events.find((e) => e.action === 'in');
-      const end = events.find((e) => e.action === 'out');
+      const end = events.find((e) => e.action === 'out' || e.action === 'discard');
       const e = start ?? end!;
-      const minutes = start && end ? Math.max(0, Math.round((Date.parse(end.recordedAt) - Date.parse(start.recordedAt)) / 60_000)) : null;
+      const minutes = start && end && end.action !== 'discard' ? Math.max(0, Math.round((Date.parse(end.recordedAt) - Date.parse(start.recordedAt)) / 60_000)) : null;
       return <div key={sessionId} className="rounded-lg bg-white/5 px-2.5 py-2 text-xs">
       {offline?.snapshot?.clock.identities?.find((i) => i.id === e.identityId)?.label || 'Worker'}{' · '}
       {offline?.snapshot?.jobs.find((j) => j.id === e.jobId)?.name || 'Job'}{' · '}
       {offline?.snapshot?.types.find((t) => t.id === e.workTypeId)?.name || 'Work type'}
-      <div className="mt-1 text-worker-muted">{start ? new Date(start.recordedAt).toLocaleString() : 'Clock-in already uploaded'} → {end ? new Date(end.recordedAt).toLocaleString() : 'Active'}{minutes !== null ? ` · ${formatMinutes(minutes)}` : ''} · {localStatus}</div>
+      <div className="mt-1 text-worker-muted">{start ? new Date(start.recordedAt).toLocaleString() : 'Clock-in already uploaded'} → {end ? `${new Date(end.recordedAt).toLocaleString()}${end.action === 'discard' ? ' (discarded, not counted)' : ''}` : 'Active'}{minutes !== null ? ` · ${formatMinutes(minutes)}` : ''} · {localStatus}</div>
     </div>; })}
   </section>;
   const archive = !!offline?.acknowledged.length && <section className={`${card} space-y-2 p-3`}>
     <h2 className="text-xs font-bold">Device acknowledgment history</h2>
     <p className="text-xs text-worker-muted">These are original device events. Server-confirmed attendance appears separately below.</p>
     {offline.acknowledged.map(event => <div key={event.eventId} className="rounded-lg bg-white/5 px-2.5 py-2 text-xs">
-      {event.action === 'in' ? 'Clock-in' : 'Clock-out'} · {new Date(event.recordedAt).toLocaleString()} · {event.outcome === 'closed' ? 'Administratively closed' : event.outcome === 'reversed' ? 'Correction reversed — needs review' : event.resolutionId ? 'Corrected' : 'Synced'}
+      {event.action === 'in' ? 'Clock-in' : event.action === 'discard' ? 'Discarded session' : 'Clock-out'} · {new Date(event.recordedAt).toLocaleString()} · {event.outcome === 'closed' ? 'Administratively closed' : event.outcome === 'reversed' ? 'Correction reversed — needs review' : event.resolutionId ? 'Corrected' : 'Synced'}
       {event.entryId && <div className="mt-1 text-worker-muted">Confirmed time entry: {event.entryId}</div>}
     </div>)}
   </section>;

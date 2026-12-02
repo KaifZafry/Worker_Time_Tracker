@@ -203,7 +203,7 @@ function ActiveView({ status }: { status: ClockStatus }) {
       {showShort && (
         <ShortEntryDialog
           minutes={Math.floor(elapsed / 60_000)} minimum={active.minimumMinutes} busy={discard.isPending}
-          local={active.id.includes('-')}
+
           error={errMsg(discard.error)} onKeep={() => setShowShort(false)}
           onDiscard={() => discard.mutate(undefined, { onSuccess: () => setShowShort(false) })}
         />
@@ -241,7 +241,7 @@ export function ClockPage() {
   return (
     <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
       <p className="text-xs text-worker-muted">Ready to start?</p>
-      <p className="mt-2 text-xs text-worker-muted">Connect for your first clock-in each day. Later clock-ins and clock-outs can be saved offline on this device.</p>
+      <p className="mt-2 text-xs text-worker-muted">Connect and wait for this device to be ready. Clock-ins and clock-outs can then be saved offline.</p>
       {(status.data.identities?.length ?? 0) > 1 ? <IdentityCards identities={status.data.identities!}
         onClockIn={(id) => { setIdentityId(id); clockIn.reset(); setStep('job'); }} /> :
         status.data.identities?.length === 0 ? null : <button onClick={() => { setIdentityId(status.data!.identities?.[0]?.id); clockIn.reset(); setStep('job'); }}

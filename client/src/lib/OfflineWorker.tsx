@@ -12,7 +12,7 @@ interface OfflineWorkerState {
   acknowledged: AcknowledgedEvent[];
   state: SyncState;
   reachable: boolean;
-  record: (action: 'in' | 'out', selection?: Selection) => Promise<ClockStatus>;
+  record: (action: 'in' | 'out' | 'discard', selection?: Selection) => Promise<ClockStatus>;
 }
 const Context = createContext<OfflineWorkerState | null>(null);
 export const useOfflineWorker = () => useContext(Context);
@@ -93,7 +93,7 @@ export function OfflineWorkerProvider({ accountId, children }: { accountId: stri
     return () => { stopped = true; if (timer) window.clearTimeout(timer); window.removeEventListener('online', wake); window.removeEventListener('focus', wake); window.removeEventListener('wsn-attendance-saved', wake); window.removeEventListener('wsn-legacy-recovered', recovered); window.removeEventListener('wsn-sync-retry', recovered); document.removeEventListener('visibilitychange', wake); };
   }, [accountId, load, qc]);
 
-  const record = useCallback(async (action: 'in' | 'out', selection?: Selection) => {
+  const record = useCallback(async (action: 'in' | 'out' | 'discard', selection?: Selection) => {
     const saved = await queueOfflineEvent(accountId, action, selection);
     await load();
     setState('pending');

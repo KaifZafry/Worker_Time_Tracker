@@ -1,12 +1,10 @@
 # Offline attendance implementation status
 
-The first clock-in of a device-local calendar day now requires the server. Once
-that clock-in is confirmed and cached, later clock-ins and clock-outs can be
-queued on that device. A new day cannot start until earlier queued events sync.
-This is a device-side workflow, not a server-enforced authorization rule; the
-device clock and timezone affect the day boundary. The existing browser test
-uses historical simulated clock-ins while offline and must be updated for this
-new requirement before it can validate the complete flow.
+After an online login, the worker must wait for clock status, identities, jobs,
+and work types to be cached on the device. The first and subsequent clock-ins,
+clock-outs, and short-session discards can then be queued offline. Synchronization
+runs while the app is open and connected. Pending events are retained across days;
+a new day does not require clearing them. The device clock affects recorded times.
 
 The worker clock, cached pickers, local history, status indicator and foreground
 synchronization are connected to the IndexedDB queue. The browser test exercises
@@ -42,8 +40,7 @@ an offline-origin session must use its original device and session ID.
 An administrator can verify a virtual legacy identity's current rate in Manage
 → Workers. The baseline takes effect at verification time and does not establish
 earlier rates or alter past snapshots. Workers must refresh online before using
-that identity offline. Short local sessions cannot be discarded;
-the worker must continue until the configured minimum. The endpoint changes and new unique index require a coordinated rollout
+that identity offline. Short local sessions can be discarded without counting worked time. The discard is retained and synchronized as an audited void. The endpoint changes and new unique index require a coordinated rollout
 and verification of existing data and index creation on a transaction-capable
 MongoDB deployment.
 
@@ -110,3 +107,8 @@ and a Playwright Chromium browser (`npx playwright install chromium`), then run
 replica set and may need a cached MongoDB binary or network access to download
 one. `PLAYWRIGHT_CHROMIUM_EXECUTABLE` can point to a local compatible browser;
 `MONGOMS_VERSION` can select an already-cached MongoDB binary.
+
+The discard event extends the synchronization protocol. Deploy the server before
+the updated client. Older servers reject discard events, leaving them queued until
+the server is updated. Browser storage remains vulnerable to eviction and device
+loss; a device that remains offline cannot guarantee delivery.
