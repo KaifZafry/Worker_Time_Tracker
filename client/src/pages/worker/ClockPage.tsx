@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ArrowRight, BriefcaseBusiness, Clock3, HeartPulse, Power, ShieldAlert } from 'lucide-react';
 import { ApiError } from '../../lib/api';
 import { haptic } from '../../lib/haptics';
 import { useElapsed } from '../../lib/useElapsed';
+import { useOfflineWorker } from '../../lib/OfflineWorker';
 import {
   useClockIn, useClockOut, useClockStatus, useDiscardSession, usePickerJobs, usePickerTypes, useRecordSickDay,
   type ClockStatus, type PickerJob,
@@ -19,27 +21,48 @@ export function formatElapsed(ms: number) {
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : e ? 'Something went wrong' : null);
 
+function ProfileOverview({ total, active, elapsed }: { total: number; active: boolean; elapsed?: number }) {
+  const offline = useOfflineWorker();
+  return <div className="w-full text-left">
+    <p className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-[#10cbb6]">{new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric' }).format(new Date())}</p>
+    <h1 className="mt-3 text-3xl font-bold tracking-tight text-[#eef2ff] sm:text-4xl">Your Work Profiles</h1>
+    <p className="mt-2 text-sm text-[#9aabd0] sm:text-base">Track time across your active identities</p>
+    <div className="mt-7 grid grid-cols-3 gap-2 sm:gap-3">
+      {[{ label: 'Active', value: `${active ? 1 : 0} / ${total}`, color: 'text-[#10d5a2]' },
+        { label: 'Session', value: active ? formatElapsed(elapsed ?? 0) : '—', color: 'text-[#edf1ff]' },
+        { label: 'Pending', value: offline ? String(offline.events.length) : '—', color: 'text-[#ff9349]' }].map((item) =>
+        <div key={item.label} className="min-w-0 rounded-2xl border border-white/[0.08] bg-white/[0.04] px-3 py-4 sm:px-5">
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#8495be]">{item.label}</p>
+          <p className={`mt-2 truncate font-mono text-lg font-bold tabular-nums sm:text-2xl ${item.color}`}>{item.value}</p>
+        </div>)}
+    </div>
+  </div>;
+}
+
 function IdentityCards({ identities, activeId, onClockIn, onClockOut, elapsed, job, busy }: {
   identities: { id: string; name: string; label: string }[]; activeId?: string;
   onClockIn?: (id: string) => void; onClockOut?: () => void; elapsed?: number; job?: string; busy?: boolean;
 }) {
-  return <div className="mt-5 grid w-full max-w-2xl grid-cols-1 gap-3 text-left sm:grid-cols-2">
+  return <div className="mt-9 w-full text-left">
+    <div className="mb-4 flex items-center gap-4"><p className="shrink-0 text-[10px] font-bold uppercase tracking-[0.2em] text-[#8495be]">Your work profiles</p><div className="h-px flex-1 bg-white/10" /></div>
+    <div className="space-y-3">
     {identities.map((identity) => {
       const active = identity.id === activeId;
       return <section key={identity.id} aria-label={`${identity.name}${identity.label ? `, ${identity.label}` : ''}`}
-        className={`flex min-w-0 flex-col rounded-2xl border p-4 shadow-sm ${active ? 'border-emerald-400/60 bg-emerald-400/10' : 'border-worker-line bg-worker-card'}`}>
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0"><h2 className="truncate text-sm font-bold text-white">{identity.name}</h2>
-            <p className="mt-1 text-xs text-worker-muted">{identity.label || 'Worker'}</p></div>
-          <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${active ? 'bg-emerald-400/15 text-emerald-300' : 'bg-slate-700/60 text-slate-300'}`}>{active ? 'Working' : 'Not working'}</span>
+        className={`overflow-hidden rounded-[24px] border bg-[#0e172c]/95 ${active ? 'border-[#3978bd] shadow-[0_0_40px_rgba(19,165,184,0.12)] ring-1 ring-[#3978bd]/40' : 'border-white/10'}`}>
+        <div className="flex items-center gap-3 p-4 sm:gap-5 sm:p-6">
+          <div aria-hidden="true" className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border sm:h-14 sm:w-14 ${active ? 'border-[#00c7b4]/40 bg-[#0a4c5e]/40 text-[#08d6bf]' : 'border-white/10 bg-white/[0.05] text-[#8b9ab8]'}`}><BriefcaseBusiness size={22} /></div>
+          <div className="min-w-0 flex-1"><h2 className="truncate text-base font-bold text-[#edf1ff] sm:text-lg">{identity.name}</h2>
+            <p className="mt-1 truncate text-xs text-[#9aabd0] sm:text-sm">{identity.label || 'Worker'}</p></div>
+          <button type="button" onClick={() => active ? onClockOut?.() : onClockIn?.(identity.id)} disabled={busy || (!!activeId && !active)}
+            className={`flex min-h-11 shrink-0 items-center gap-2 rounded-full px-4 text-xs font-bold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 sm:px-6 sm:text-sm ${active ? 'bg-gradient-to-r from-[#ff7625] to-[#f44943] text-white shadow-[0_8px_24px_rgba(255,100,42,0.25)]' : 'border border-[#3b4d6e] bg-[#1e2a40] text-[#dbe5ff] hover:bg-[#2b3c59]'}`}>
+            {active ? 'Clock Out' : 'Clock In'} <ArrowRight size={14} aria-hidden="true" />
+          </button>
         </div>
-        {active && <div className="mt-4"><p className="font-mono text-2xl font-bold tabular-nums">{formatElapsed(elapsed ?? 0)}</p><p className="mt-1 truncate text-xs text-worker-muted">{job}</p></div>}
-        <button type="button" onClick={() => active ? onClockOut?.() : onClockIn?.(identity.id)} disabled={busy || (!!activeId && !active)}
-          className={`mt-4 w-full rounded-lg px-4 py-2.5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40 ${active ? 'bg-red-500 text-white' : 'bg-white text-slate-900'}`}>
-          {active ? 'Clock Out' : 'Clock In'}
-        </button>
+        <div className="flex flex-wrap items-center gap-3 border-t border-white/[0.07] px-4 py-4 text-xs sm:px-6"><span className={`flex items-center gap-2 font-semibold ${active ? 'text-[#10d5a2]' : 'text-[#91a1bd]'}`}><span className={`h-2 w-2 rounded-full ${active ? 'bg-[#10d5a2]' : 'bg-[#71829c]'}`} />{active ? 'Working' : 'Not working'}</span><span className="rounded-xl border border-[#294476]/50 bg-[#182847] px-3 py-1.5 font-mono text-base font-bold tabular-nums text-[#edf1ff]">{active ? formatElapsed(elapsed ?? 0) : '—'}</span>{active && job && <span className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[#a9b9d8]"><Clock3 size={13} className="shrink-0 text-[#10cbb6]" aria-hidden="true" /><span className="truncate">{job}</span></span>}</div>
       </section>;
     })}
+    </div>
   </div>;
 }
 
@@ -173,13 +196,13 @@ function ActiveView({ status }: { status: ClockStatus }) {
   const activeIdentity = active.identity;
   const displayedIdentities = activeIdentity && !status.identities?.some((i) => i.id === activeIdentity.id)
     ? [activeIdentity, ...(status.identities ?? [])] : status.identities ?? [];
-  const multiple = displayedIdentities.length > 1 && !!activeIdentity;
+  const showProfiles = displayedIdentities.length > 0 && !!activeIdentity;
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
-      {multiple ? <IdentityCards identities={displayedIdentities} activeId={activeIdentity?.id} onClockOut={tryClockOut}
-        elapsed={elapsed} job={active.job.name} busy={clockOut.isPending} /> : <>
-      <p className="text-xs font-semibold uppercase tracking-wide text-emerald-400">Working</p>
+    <div className="flex flex-1 flex-col items-center py-4 text-center">
+      {showProfiles ? <><ProfileOverview total={displayedIdentities.length} active elapsed={elapsed} /><IdentityCards identities={displayedIdentities} activeId={activeIdentity?.id} onClockOut={tryClockOut}
+        elapsed={elapsed} job={active.job.name} busy={clockOut.isPending} /></> : <>
+      <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.2em] text-emerald-400"><span className="h-2 w-2 rounded-full bg-emerald-400" />Working</p>
       {active.identity && <p className="mt-2 text-xs text-worker-muted">{active.identity.name}{active.identity.label ? ` · ${active.identity.label}` : ''}</p>}
       <p className="mt-3 font-mono text-5xl font-bold tabular-nums" aria-live="off">{formatElapsed(elapsed)}</p>
       <p className="mt-3 text-sm font-semibold">{active.job.name}</p>
@@ -187,10 +210,10 @@ function ActiveView({ status }: { status: ClockStatus }) {
         {active.workType.name}{active.isTailgate ? ' · Tailgate' : ''}
         {active.travelMinutes > 0 ? ` · +${active.travelMinutes}m travel` : ''}
       </p>
-      <button onClick={tryClockOut} disabled={clockOut.isPending}
-        className="mt-8 flex h-36 w-36 items-center justify-center rounded-full bg-red-500 text-base font-bold text-white shadow-lg shadow-red-500/20 active:scale-95 disabled:opacity-60">
-        Clock Out
-      </button>
+      <div className="mt-8 rounded-full border border-red-400/20 p-3"><button onClick={tryClockOut} disabled={clockOut.isPending}
+        className="flex h-36 w-36 flex-col items-center justify-center gap-2 rounded-full bg-red-500 text-sm font-bold text-white shadow-[0_0_45px_rgba(217,113,96,0.2)] transition active:scale-95 disabled:opacity-60">
+        <Power size={24} aria-hidden="true" />Clock Out
+      </button></div>
       </>}
       {clockOut.error && !showShort && <p role="alert" className="mt-4 text-xs text-red-400">{errMsg(clockOut.error)}</p>}
       <Link to="/worker/incident" className="mt-8 text-xs text-worker-muted underline-offset-2 hover:text-white hover:underline">
@@ -239,24 +262,25 @@ export function ClockPage() {
 
   const s = status.data.sick;
   return (
-    <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
-      <p className="text-xs text-worker-muted">Ready to start?</p>
-      <p className="mt-2 text-xs text-worker-muted">Connect and wait for this device to be ready. Clock-ins and clock-outs can then be saved offline.</p>
-      {(status.data.identities?.length ?? 0) > 1 ? <IdentityCards identities={status.data.identities!}
+    <div className="flex flex-1 flex-col items-center py-4 text-center">
+      <ProfileOverview total={status.data.identities?.length ?? 0} active={false} />
+      <p className="mt-6 w-full text-left text-sm text-[#a9b9d8]">Ready to start?</p>
+      <p className="mt-1 w-full text-left text-xs leading-5 text-[#91a1bd]">Connect and wait for this device to be ready before saving attendance offline.</p>
+      {(status.data.identities?.length ?? 0) > 0 ? <IdentityCards identities={status.data.identities!}
         onClockIn={(id) => { setIdentityId(id); clockIn.reset(); setStep('job'); }} /> :
-        status.data.identities?.length === 0 ? null : <button onClick={() => { setIdentityId(status.data!.identities?.[0]?.id); clockIn.reset(); setStep('job'); }}
-        className="mt-4 flex h-36 w-36 items-center justify-center rounded-full bg-white text-base font-bold text-slate-900 shadow-lg active:scale-95">Clock In</button>}
+        status.data.identities?.length === 0 ? null : <div className="mt-8 rounded-full border border-white/10 p-3"><button onClick={() => { setIdentityId(status.data!.identities?.[0]?.id); clockIn.reset(); setStep('job'); }}
+        className="flex h-36 w-36 flex-col items-center justify-center gap-2 rounded-full bg-white text-sm font-bold text-slate-900 shadow-[0_0_50px_rgba(255,255,255,0.12)] transition hover:bg-slate-100 active:scale-95"><Power size={24} aria-hidden="true" />Clock In</button></div>}
       {status.data.identities?.length === 0 && <p className="mt-4 text-xs text-worker-muted">No active identities are available. Contact your administrator.</p>}
       <button
         disabled={sick.isPending || s.remaining <= 0 || s.recordedToday}
         onClick={() => { if (window.confirm('Record an unpaid sick day for today?')) sick.mutate(); }}
-        className="mt-8 rounded-lg border border-worker-line px-4 py-2 text-xs font-semibold text-slate-300 hover:border-slate-500 disabled:opacity-50">
-        {s.recordedToday ? 'Sick Day Recorded' : 'Record Sick Day'}
+        className="mt-9 flex min-h-11 items-center gap-2 rounded-full border border-white/10 px-5 text-xs font-semibold text-slate-300 transition hover:border-white/30 disabled:opacity-50">
+        <HeartPulse size={15} aria-hidden="true" />{s.recordedToday ? 'Sick Day Recorded' : 'Record Sick Day'}
       </button>
       <p className="mt-2 text-[10px] text-worker-muted">{s.remaining} of {s.allowed} sick days remaining</p>
       {sick.error && <p role="alert" className="mt-2 text-xs text-red-400">{errMsg(sick.error)}</p>}
-      <Link to="/worker/incident" className="mt-6 text-xs text-worker-muted underline-offset-2 hover:text-white hover:underline">
-        Report an incident
+      <Link to="/worker/incident" className="mt-6 flex min-h-11 items-center gap-2 text-xs text-slate-400 underline-offset-2 hover:text-white hover:underline">
+        <ShieldAlert size={15} aria-hidden="true" />Report an incident
       </Link>
     </div>
   );
