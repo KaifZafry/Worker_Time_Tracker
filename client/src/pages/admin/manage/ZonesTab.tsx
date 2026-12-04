@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { useCreateZone, useSetTravelTime, useZones, type TravelTime } from '../../../lib/adminApi';
+import { useCreateZone, useRenameZone, useSetTravelTime, useZones, type TravelTime } from '../../../lib/adminApi';
 import { cardCls, ErrorText, FormCard, inputCls, Loading, primaryBtn } from '../../../components/ui';
+import { EditableName } from './EditableName';
 
 const key = (a: string, b: string) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 
@@ -29,6 +30,7 @@ function MatrixCell({ value, onSave }: { value: number | undefined; onSave: (m: 
 export function ZonesTab({ showForm, closeForm }: { showForm: boolean; closeForm: () => void }) {
   const zones = useZones();
   const create = useCreateZone();
+  const rename = useRenameZone();
   const setTravel = useSetTravelTime();
   const [name, setName] = useState('');
 
@@ -59,7 +61,7 @@ export function ZonesTab({ showForm, closeForm }: { showForm: boolean; closeForm
       {zones.isLoading ? <Loading /> : (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {list.map((z) => <div key={z.id} className={`${cardCls} px-4 py-3.5 text-sm font-medium`}>{z.name}</div>)}
+            {list.map((z) => <div key={z.id} className={`${cardCls} px-4 py-3.5 text-sm font-medium`}><EditableName name={z.name} kind="Zone" save={(name) => rename.mutateAsync({ id: z.id, name })} /></div>)}
           </div>
           {list.length > 1 && (
             <div className="mt-6">

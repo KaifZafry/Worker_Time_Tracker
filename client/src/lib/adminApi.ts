@@ -66,6 +66,8 @@ export const useDeleteWorker = () =>
 export const useZones = () =>
   useResource<{ zones: Zone[]; travelTimes: TravelTime[] }>('zones', '/admin/zones', (d) => d);
 export const useCreateZone = () => useAction('zones', (name: string) => api('/admin/zones', { method: 'POST', body: { name } }));
+export const useRenameZone = () => useAction('zones', (v: { id: string; name: string }) =>
+  api(`/admin/zones/${v.id}`, { method: 'PATCH', body: { name: v.name } }));
 export const useSetTravelTime = () =>
   useAction('zones', (v: { zoneAId: string; zoneBId: string; minutes: number | null }) =>
     api('/admin/travel-times', { method: 'PUT', body: v }));

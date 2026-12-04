@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useCreateWorkType, useUpdateWorkType, useWorkTypes } from '../../../lib/adminApi';
-import { cardHoverCls, ErrorText, FormCard, inputCls, Loading, primaryBtn, StatusDot } from '../../../components/ui';
+import { cardCls, ErrorText, FormCard, inputCls, Loading, primaryBtn, StatusDot } from '../../../components/ui';
+import { EditableName } from './EditableName';
 
 export function TypesTab({ showForm, closeForm }: { showForm: boolean; closeForm: () => void }) {
   const types = useWorkTypes();
@@ -32,15 +33,18 @@ export function TypesTab({ showForm, closeForm }: { showForm: boolean; closeForm
       {types.isLoading ? <Loading /> : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {types.data?.map((t) => (
-            <button key={t.id} title={t.isActive ? 'Click to deactivate' : 'Click to activate'}
-              onClick={() => update.mutate({ id: t.id, isActive: !t.isActive })}
-              className={`${cardHoverCls} flex items-center justify-between px-4 py-3.5 text-left text-sm font-medium ${t.isActive ? '' : 'text-slate-500'}`}>
-              {t.name}
-              <StatusDot active={t.isActive} />
-            </button>
+            <div key={t.id} className={`${cardCls} flex items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium ${t.isActive ? '' : 'text-slate-500'}`}>
+              <EditableName name={t.name} kind="Work type" save={(name) => update.mutateAsync({ id: t.id, name })} />
+              <button type="button" title={t.isActive ? 'Click to deactivate' : 'Click to activate'}
+                aria-label={`${t.isActive ? 'Deactivate' : 'Activate'} ${t.name}`} disabled={update.isPending}
+                onClick={() => update.mutate({ id: t.id, isActive: !t.isActive })} className="rounded p-2">
+                <StatusDot active={t.isActive} />
+              </button>
+            </div>
           ))}
         </div>
       )}
+      {update.variables?.isActive !== undefined && <ErrorText error={update.error} />}
     </div>
   );
 }
