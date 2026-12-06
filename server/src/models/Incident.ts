@@ -10,7 +10,7 @@ const incidentSchema = new Schema(
     photos: [
       {
         _id: false,
-        key: { type: String, required: true }, // server-generated file name, never client-supplied
+        key: { type: String, required: true }, // server-generated storage key, never client-supplied
         contentType: { type: String, required: true },
         size: { type: Number, required: true },
       },

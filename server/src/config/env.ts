@@ -10,7 +10,7 @@ const schema = z.object({
   CLIENT_ORIGIN: z.string().url().default('http://localhost:5173'),
   // Sessions shorter than this cannot be closed; they must be continued or discarded. 0 disables the rule.
   SHORT_ENTRY_MINUTES: z.coerce.number().int().min(0).max(240).default(15),
-  // Where incident photos are stored (local disk). Keep outside any publicly served directory.
+  // Legacy incident photo directory. New photos are stored in MongoDB.
   UPLOAD_DIR: z.string().default('./uploads'),
   SEED_ORG_NAME: z.string().default('WSN'),
   SEED_ORG_TIMEZONE: z.string().default('America/Vancouver'),

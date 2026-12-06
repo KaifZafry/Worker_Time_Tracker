@@ -1,4 +1,4 @@
-import type { ReadStream } from 'node:fs';
+import type { Readable } from 'node:stream';
 import { Incident } from '../models/Incident.js';
 import { Job } from '../models/Job.js';
 import { TimeEntry } from '../models/TimeEntry.js';
@@ -39,7 +39,7 @@ export async function createIncident(
     emitToAdmins();
     return { id: incident.id as string, photoCount: photos.length };
   } catch (err) {
-    await deletePhotos(saved); // don't leave orphaned files if the database write fails
+    await deletePhotos(saved).catch((cleanupError: unknown) => console.error('Incident photo cleanup failed', cleanupError));
     throw err;
   }
 }
@@ -82,11 +82,11 @@ export async function acknowledgeIncident(id: string, adminId: string) {
   emitToAdmins(); // idempotent: acknowledging twice is harmless
 }
 
-export async function getPhotoStream(id: string, index: number): Promise<{ stream: ReadStream; contentType: string }> {
+export async function getPhotoStream(id: string, index: number): Promise<{ stream: Readable; contentType: string }> {
   const incident = await Incident.findById(id, 'photos').lean();
   const photo = incident?.photos[index];
   if (!photo) throw AppError.notFound('Photo not found');
-  const stream = openPhoto(photo.key);
+  const stream = await openPhoto(photo.key);
   if (!stream) throw AppError.notFound('Photo not found');
   return { stream, contentType: photo.contentType };
 }

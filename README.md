@@ -51,7 +51,7 @@ Built with the MERN stack in TypeScript. Time is stored authoritatively on the s
 | Database | MongoDB with Mongoose |
 | Auth | HTTP-only cookie session (JWT), bcrypt password hashing, role-based access control |
 | Realtime | Socket.IO (signals only; data always comes from the REST API) |
-| Uploads | `multer` with content-based image validation, local-disk storage |
+| Uploads | `multer` with content-based image validation, MongoDB photo storage |
 | Reports | CSV and Excel (`exceljs`), rendered from one neutral sheet model |
 | Tests | Vitest, Supertest, in-memory MongoDB |
 
@@ -134,7 +134,7 @@ All server settings are validated at startup (`server/src/config/env.ts`); the p
 | `SESSION_HOURS` | Session lifetime in hours | `168` |
 | `CLIENT_ORIGIN` | Allowed CORS origin for the web app | `http://localhost:5173` |
 | `SHORT_ENTRY_MINUTES` | Minimum session length that can be saved; `0` disables the rule | `15` |
-| `UPLOAD_DIR` | Directory for incident photos (private; not served statically) | `./uploads` |
+| `UPLOAD_DIR` | Legacy disk photo directory (private); new incident photos are stored in MongoDB | `./uploads` |
 | `SEED_ORG_NAME` / `SEED_ORG_TIMEZONE` | Organization created by `npm run seed`; timezone is an IANA name | `WSN` / `America/Vancouver` |
 | `SEED_ADMIN_NAME` / `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | First admin created by `npm run seed` (password ≥ 10 chars) | — |
 

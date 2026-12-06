@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import { io as connect, type Socket } from 'socket.io-client';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const uploadDir = mkdtempSync(path.join(tmpdir(), 'wsn-uploads-'));
 process.env.NODE_ENV = 'test';
@@ -24,6 +24,8 @@ const { WorkType } = await import('../src/models/WorkType.js');
 const { TimeEntry } = await import('../src/models/TimeEntry.js');
 const { TimeEntryAudit } = await import('../src/models/TimeEntryAudit.js');
 const { Incident } = await import('../src/models/Incident.js');
+const { IncidentPhoto } = await import('../src/models/IncidentPhoto.js');
+const { env } = await import('../src/config/env.js');
 const { AlertDismissal } = await import('../src/models/AlertDismissal.js');
 const { hashPassword } = await import('../src/services/auth.service.js');
 const { initRealtime, closeRealtime } = await import('../src/services/realtime.service.js');
@@ -58,7 +60,7 @@ const login = async (email: string) => {
 const ago = (min: number) => new Date(Date.now() - min * 60_000);
 
 beforeEach(async () => {
-  await Promise.all([User, Zone, Job, WorkType, TimeEntry, TimeEntryAudit, Incident, AlertDismissal].map((m) => (m as typeof User).deleteMany({})));
+  await Promise.all([User, Zone, Job, WorkType, TimeEntry, TimeEntryAudit, Incident, IncidentPhoto, AlertDismissal].map((m) => (m as typeof User).deleteMany({})));
   const pw = await hashPassword('password-123');
   await User.create({ name: 'Admin', email: 'admin@x.com', role: 'admin', passwordHash: pw });
   const [w1, w2] = await User.create([
@@ -153,7 +155,73 @@ describe('incident reports', () => {
     expect(photo.status).toBe(200);
     expect(photo.headers['content-type']).toBe('image/png');
     expect(photo.headers['content-security-policy']).toContain('sandbox');
+    expect(photo.body).toEqual(PNG);
+    expect(await IncidentPhoto.countDocuments()).toBe(2);
     expect((await admin.get(`/api/admin/incidents/${list.incidents[0].id}/photos/9`)).status).toBe(404);
+  });
+
+  it('submits photos with an unusable upload directory and reads them through another app instance', async () => {
+    const blocker = path.join(uploadDir, 'not-a-directory');
+    writeFileSync(blocker, 'A file cannot contain an uploads directory');
+    env.UPLOAD_DIR = path.join(blocker, 'uploads');
+    try {
+      const res = await report().field('description', 'Near miss with photo').attach('photos', PNG, 'a.png');
+      expect(res.status).toBe(201);
+      const saved = await Incident.findById(res.body.incident.id);
+      expect(saved!.photos[0]!.key).toMatch(/^mongo:[0-9a-f]{24}$/);
+      const anotherAdmin = request.agent(createApp());
+      await anotherAdmin.post('/api/auth/login').send({ email: 'admin@x.com', password: 'password-123' });
+      const photo = await anotherAdmin.get(`/api/admin/incidents/${saved!.id}/photos/0`);
+      expect(photo.status).toBe(200);
+      expect(photo.body).toEqual(PNG);
+      expect(existsSync(env.UPLOAD_DIR)).toBe(false);
+    } finally {
+      env.UPLOAD_DIR = uploadDir;
+    }
+  });
+
+  it('keeps legacy disk photo links working', async () => {
+    const key = '12345678-1234-1234-1234-123456789abc.png';
+    mkdirSync(path.join(uploadDir, 'incidents'), { recursive: true });
+    writeFileSync(path.join(uploadDir, 'incidents', key), PNG);
+    const incident = await Incident.create({
+      workerId: ids.w1,
+      description: 'Legacy report',
+      photos: [{ key, contentType: 'image/png', size: PNG.length }],
+    });
+    const photo = await admin.get(`/api/admin/incidents/${incident.id}/photos/0`);
+    expect(photo.status).toBe(200);
+    expect(photo.body).toEqual(PNG);
+  });
+
+  it('stores five valid photos even when their combined size exceeds one MongoDB document', async () => {
+    const large = Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)]);
+    let submission = report().field('description', 'Five site photos');
+    for (let i = 0; i < 5; i++) submission = submission.attach('photos', large, `photo-${i}.png`);
+    const res = await submission;
+    expect(res.status).toBe(201);
+    expect(res.body.incident.photoCount).toBe(5);
+    expect(await IncidentPhoto.countDocuments()).toBe(5);
+  });
+
+  it('removes uploaded photo documents if saving the report fails', async () => {
+    const create = vi.spyOn(Incident, 'create').mockRejectedValueOnce(new Error('Report write failed'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const res = await report().field('description', 'Near miss').attach('photos', PNG, 'a.png').attach('photos', JPG, 'b.jpg');
+      expect(res.status).toBe(500);
+      expect(await Incident.countDocuments()).toBe(0);
+      expect(await IncidentPhoto.countDocuments()).toBe(0);
+    } finally {
+      create.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('returns 404 for a missing stored photo', async () => {
+    const res = await report().field('description', 'Missing photo').attach('photos', PNG, 'a.png');
+    await IncidentPhoto.deleteMany({});
+    expect((await admin.get(`/api/admin/incidents/${res.body.incident.id}/photos/0`)).status).toBe(404);
   });
 
   it('works without photos or an active job', async () => {
@@ -173,6 +241,7 @@ describe('incident reports', () => {
     for (let i = 0; i < 6; i++) many = many.attach('photos', PNG, `p${i}.png`);
     expect((await many).status).toBe(400);
     expect(await Incident.countDocuments()).toBe(0);
+    expect(await IncidentPhoto.countDocuments()).toBe(0);
     const files = existsSync(path.join(uploadDir, 'incidents')) ? readdirSync(path.join(uploadDir, 'incidents')) : [];
     expect(files.every((f) => /^[0-9a-f-]{36}\.(png|jpg|webp)$/.test(f))).toBe(true);
   });

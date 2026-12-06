@@ -1,15 +1,17 @@
-import { randomUUID } from 'node:crypto';
-import { createReadStream, type ReadStream } from 'node:fs';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { env } from '../config/env.js';
+import { IncidentPhoto } from '../models/IncidentPhoto.js';
 
 /**
- * Local-disk photo storage. File names are generated here (UUID + sniffed extension) so a client can never
- * influence the path. Swap this module for S3/GCS in production without touching callers.
+ * New photos live in MongoDB, independent of the API host's filesystem permissions and lifecycle.
+ * Legacy UUID keys still read from UPLOAD_DIR; storage keys are never client-supplied.
  */
 const root = () => path.resolve(env.UPLOAD_DIR, 'incidents');
 const KEY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/;
+const MONGO_KEY_RE = /^mongo:([0-9a-f]{24})$/;
 
 export interface ImageKind { ext: 'jpg' | 'png' | 'webp'; contentType: string }
 
@@ -26,16 +28,26 @@ export function sniffImage(buf: Buffer): ImageKind | null {
 }
 
 export async function savePhoto(buf: Buffer, kind: ImageKind): Promise<string> {
-  await mkdir(root(), { recursive: true });
-  const key = `${randomUUID()}.${kind.ext}`;
-  await writeFile(path.join(root(), key), buf, { flag: 'wx' });
-  return key;
+  const photo = await IncidentPhoto.create({ data: buf, contentType: kind.contentType });
+  return `mongo:${photo.id}`;
 }
 
 export async function deletePhotos(keys: string[]): Promise<void> {
-  await Promise.all(keys.filter((k) => KEY_RE.test(k)).map((k) => unlink(path.join(root(), k)).catch(() => undefined)));
+  const ids = keys.flatMap((key) => {
+    const match = MONGO_KEY_RE.exec(key);
+    return match ? [match[1]!] : [];
+  });
+  await Promise.all([
+    ...(ids.length ? [IncidentPhoto.deleteMany({ _id: { $in: ids } }).exec()] : []),
+    ...keys.filter((k) => KEY_RE.test(k)).map((k) => unlink(path.join(root(), k)).catch(() => undefined)),
+  ]);
 }
 
-export function openPhoto(key: string): ReadStream | null {
+export async function openPhoto(key: string): Promise<Readable | null> {
+  const match = MONGO_KEY_RE.exec(key);
+  if (match) {
+    const photo = await IncidentPhoto.findById(match[1]).select('+data');
+    return photo ? Readable.from([photo.data]) : null;
+  }
   return KEY_RE.test(key) ? createReadStream(path.join(root(), key)) : null;
 }

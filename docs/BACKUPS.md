@@ -1,6 +1,6 @@
 # Backups and restore
 
-Everything the app owns lives in MongoDB (time entries, audit trail, workers, jobs, incident metadata). Incident **photos** live in `UPLOAD_DIR` on the API host and must be backed up separately (or moved to object storage).
+Everything the app owns lives in MongoDB (time entries, audit trail, workers, jobs, incident metadata, and new incident photos in `incidentphotos`). Include that collection in database backups. Older incident **photos** with UUID file keys still live in `UPLOAD_DIR` on the API host and must be backed up separately; existing files are not migrated automatically.
 
 ## 1. Managed backups (recommended: MongoDB Atlas)
 
