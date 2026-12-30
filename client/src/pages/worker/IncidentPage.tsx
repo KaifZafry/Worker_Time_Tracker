@@ -75,50 +75,52 @@ export function IncidentPage() {
   if (done) {
     return (
       <div className="pt-16 text-center">
-        <p className="text-sm font-bold text-emerald-400">Incident reported</p>
-        <p className="mt-2 text-xs text-worker-muted">Your supervisor has been notified.</p>
-        <Link to="/worker" className="mt-6 inline-block rounded-lg bg-white px-5 py-2.5 text-sm font-bold text-slate-900">Back to Clock</Link>
+        <p className="text-2xl font-semibold tracking-[-0.02em] text-worker-go">Incident reported</p>
+        <p className="mt-2 text-[15px] text-worker-soft">Your supervisor has been notified.</p>
+        <Link to="/worker" className="w-btn-light mx-auto mt-8 !w-auto max-w-xs">Back to Clock</Link>
       </div>
     );
   }
 
-  const field = 'w-full rounded-lg border border-worker-line bg-worker-card px-3 py-3 text-sm text-white placeholder:text-worker-muted focus:border-slate-400 focus:outline-none';
+  const field = 'w-field';
   return (
-    <form onSubmit={send} className="space-y-4">
-      <h2 className="text-[11px] font-bold uppercase tracking-wide">Report an incident</h2>
+    <form onSubmit={send} className="space-y-5">
+      <h1 className="w-title">Report an incident</h1>
+      <label className="w-label">Job
       <select value={jobId} onChange={(e) => setJobId(e.target.value)} className={field} aria-label="Job">
         <option value="">Current job / no specific job</option>
         {jobs.data?.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}
-      </select>
+      </select></label>
+      <label className="w-label">What happened?
       <textarea value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} rows={5}
-        placeholder="What happened? Include where, who was involved and any injuries." className={field} />
+        placeholder="Include where, who was involved and any injuries." className={field} /></label>
 
       <div>
         <div className="flex flex-wrap gap-2">
           {photos.map((p, i) => (
-            <div key={p.url} className="relative h-20 w-20 overflow-hidden rounded-lg border border-worker-line">
+            <div key={p.url} className="relative h-24 w-24 overflow-hidden rounded-xl border border-white/[0.12]">
               <img src={p.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
               <button type="button" aria-label={`Remove photo ${i + 1}`} onClick={() => setPhotos((all) => all.filter((x) => x !== p))}
-                className="absolute right-0.5 top-0.5 rounded-full bg-black/70 p-0.5"><X size={12} /></button>
+                className="absolute right-0 top-0 rounded-bl-xl bg-black/75 p-2"><X size={14} /></button>
             </div>
           ))}
           {photos.length < MAX_PHOTOS && (
             <button type="button" onClick={() => inputRef.current?.click()}
-              className="flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-worker-line text-[10px] text-worker-muted">
+              className="flex h-24 w-24 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/20 text-[13px] text-worker-soft transition-colors hover:border-worker-teal hover:text-white">
               <Camera size={18} />Add photo
             </button>
           )}
         </div>
         <input ref={inputRef} type="file" accept="image/*" multiple hidden onChange={(e) => addFiles(e.target.files)} />
-        {photoError && <p role="alert" className="mt-2 text-xs text-red-400">{photoError}</p>}
-        <p className="mt-2 text-[10px] text-worker-muted">Up to {MAX_PHOTOS} photos (optional).</p>
+        {photoError && <p role="alert" className="mt-2 text-sm text-[#ff9c93]">{photoError}</p>}
+        <p className="mt-2 text-[13px] text-worker-muted">Up to {MAX_PHOTOS} photos (optional).</p>
       </div>
 
-      {submit.error && <p role="alert" className="text-xs text-red-400">{submit.error instanceof ApiError ? submit.error.message : 'Could not send the report'}</p>}
-      <button disabled={!description.trim() || submit.isPending} className="w-full rounded-lg bg-white py-3 text-sm font-bold text-slate-900 disabled:opacity-50">
+      {submit.error && <p role="alert" className="text-sm text-[#ff9c93]">{submit.error instanceof ApiError ? submit.error.message : 'Could not send the report'}</p>}
+      <button disabled={!description.trim() || submit.isPending} className="w-btn-light">
         {submit.isPending ? 'Sending…' : 'Submit report'}
       </button>
-      <Link to="/worker" className="block text-center text-xs text-worker-muted">Cancel</Link>
+      <Link to="/worker" className="w-btn-quiet">Cancel</Link>
     </form>
   );
 }

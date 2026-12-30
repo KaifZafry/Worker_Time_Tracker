@@ -7,6 +7,8 @@ import * as zones from '../services/zone.service.js';
 import * as holidays from '../services/holiday.service.js';
 import * as identities from '../services/workerIdentity.service.js';
 import { z } from 'zod';
+import * as corrections from '../services/taskCorrection.service.js';
+import * as payrollLock from '../services/payrollLock.service.js';
 import * as offlineReview from '../services/offlineReview.service.js';
 
 const id = (req: Request) => parseId(req.params.id);
@@ -26,8 +28,8 @@ export const offlineReviewCtrl = {
     res.json(await offlineReview.resolveOfflineItem(id(req), req.user!.id, body.note, body.correctionEntryId));
   }),
   close: asyncHandler(async (req, res) => {
-    const body = z.object({ note: z.string().trim().min(1).max(500) }).strict().parse(req.body);
-    res.json(await offlineReview.closeOfflineItem(id(req), req.user!.id, body.note));
+    const body = z.object({ note: z.string().trim().min(1).max(500), wholeWorkday: z.boolean().optional() }).strict().parse(req.body);
+    res.json(await offlineReview.closeOfflineItem(id(req), req.user!.id, body.note, body.wholeWorkday));
   }),
   reverse: asyncHandler(async (req, res) => {
     const body = z.object({ note: z.string().trim().min(1).max(500), expectedEntryId: z.string().regex(/^[0-9a-f]{24}$/i) }).strict().parse(req.body);
@@ -37,6 +39,22 @@ export const offlineReviewCtrl = {
     const body = z.object({ note: z.string().trim().min(1).max(500), correctionEntryId: z.string().regex(/^[0-9a-f]{24}$/i) }).strict().parse(req.body);
     res.json(await offlineReview.replaceOfflineResolution(id(req), req.user!.id, body.note, body.correctionEntryId));
   }),
+};
+
+const lockDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Invalid date');
+export const payrollCtrl = {
+  getLock: asyncHandler(async (_req, res) => res.json(await payrollLock.describePayrollLock())),
+  setLock: asyncHandler(async (req, res) => {
+    const body = z.object({ lockedThrough: lockDate.nullable(), note: z.string().trim().min(1).max(200) }).strict().parse(req.body);
+    res.json(await payrollLock.setPayrollLock(req.user!.id, body.lockedThrough, body.note));
+  }),
+};
+
+const decision = z.object({ note: z.string().trim().min(1).max(200) }).strict();
+export const correctionCtrl = {
+  list: asyncHandler(async (_req, res) => res.json({ corrections: await corrections.listPendingCorrections() })),
+  approve: asyncHandler(async (req, res) => res.json(await corrections.decideCorrection(id(req), req.user!.id, 'approved', decision.parse(req.body).note))),
+  reject: asyncHandler(async (req, res) => res.json(await corrections.decideCorrection(id(req), req.user!.id, 'rejected', decision.parse(req.body).note))),
 };
 
 export const workTypeCtrl = {

@@ -12,7 +12,7 @@ interface OfflineWorkerState {
   acknowledged: AcknowledgedEvent[];
   state: SyncState;
   reachable: boolean;
-  record: (action: 'in' | 'out' | 'discard', selection?: Selection) => Promise<ClockStatus>;
+  record: (action: OfflineEvent['action'], selection?: Selection, expectedTaskId?: string) => Promise<ClockStatus>;
 }
 const Context = createContext<OfflineWorkerState | null>(null);
 export const useOfflineWorker = () => useContext(Context);
@@ -82,19 +82,21 @@ export function OfflineWorkerProvider({ accountId, children }: { accountId: stri
       }
     };
     const wake = () => { if (timer) window.clearTimeout(timer); void run(); };
+    // Backoff that grew while offline must not delay a retry once the connection is back.
+    const online = () => { delay = 2000; wake(); };
     const recovered = () => { paused = undefined; wake(); };
-    window.addEventListener('online', wake);
+    window.addEventListener('online', online);
     window.addEventListener('focus', wake);
     window.addEventListener('wsn-attendance-saved', wake);
     window.addEventListener('wsn-legacy-recovered', recovered);
     window.addEventListener('wsn-sync-retry', recovered);
     document.addEventListener('visibilitychange', wake);
     void run();
-    return () => { stopped = true; if (timer) window.clearTimeout(timer); window.removeEventListener('online', wake); window.removeEventListener('focus', wake); window.removeEventListener('wsn-attendance-saved', wake); window.removeEventListener('wsn-legacy-recovered', recovered); window.removeEventListener('wsn-sync-retry', recovered); document.removeEventListener('visibilitychange', wake); };
+    return () => { stopped = true; if (timer) window.clearTimeout(timer); window.removeEventListener('online', online); window.removeEventListener('focus', wake); window.removeEventListener('wsn-attendance-saved', wake); window.removeEventListener('wsn-legacy-recovered', recovered); window.removeEventListener('wsn-sync-retry', recovered); document.removeEventListener('visibilitychange', wake); };
   }, [accountId, load, qc]);
 
-  const record = useCallback(async (action: 'in' | 'out' | 'discard', selection?: Selection) => {
-    const saved = await queueOfflineEvent(accountId, action, selection);
+  const record = useCallback(async (action: OfflineEvent['action'], selection?: Selection, expectedTaskId?: string) => {
+    const saved = await queueOfflineEvent(accountId, action, selection, expectedTaskId);
     await load();
     setState('pending');
     window.dispatchEvent(new Event('wsn-attendance-saved'));

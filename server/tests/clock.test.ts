@@ -9,6 +9,7 @@ process.env.JWT_SECRET = 'test-secret-test-secret-test-secret-123';
 // These tests close sessions immediately; the short-entry rule has its own suite (shortentry.test.ts).
 process.env.SHORT_ENTRY_MINUTES = '0';
 
+const { switchTask } = await import('../src/services/clock.service.js');
 const { createApp } = await import('../src/app.js');
 const { User } = await import('../src/models/User.js');
 const { Zone } = await import('../src/models/Zone.js');
@@ -222,4 +223,45 @@ describe('timezone helpers', () => {
     expect(startOfLocalDay(new Date('2026-03-08T20:00:00Z'), 'America/Vancouver').toISOString()).toBe('2026-03-08T08:00:00.000Z');
     expect(localDate(new Date('2026-01-01T07:59:00Z'), 'America/Vancouver')).toBe('2025-12-31');
   });
+});
+
+
+describe('transactional task transition groundwork', () => {
+  it('preserves workday start, rate and identity, and retries without duplicate entries', async () => {
+    const initial = await clockIn(jobA);
+    const user = (await User.findById(workerId))!;
+    const first = initial.body.active;
+    const transitionId = '618b08d4-29f9-4e5d-89fb-a1bbc73529f4';
+    const input = { jobId: jobB, workTypeId: typeId, expectedEntryId: first.id, transitionId };
+    const switched = await switchTask(user, input);
+    expect(switched.active?.startedAt).toBe(first.startedAt);
+    expect(switched.active?.job.id).toBe(jobB);
+    const rows = await TimeEntry.find({ workerId }).sort({ startedAt: 1 }).lean();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.endedAt?.getTime()).toBe(rows[1]!.startedAt.getTime());
+    expect(rows[1]!.workdayId?.toString()).toBe(rows[0]!._id.toString());
+    expect(rows[1]!.hourlyRateCentsSnapshot).toBe(rows[0]!.hourlyRateCentsSnapshot);
+    expect(rows[1]!.identityId?.toString()).toBe(rows[0]!.identityId?.toString());
+    await switchTask(user, input);
+    expect(await TimeEntry.countDocuments({ workerId })).toBe(2);
+    await expect(switchTask(user, { ...input, jobId: jobA2 })).rejects.toThrow();
+    expect(await TimeEntry.countDocuments({ workerId })).toBe(2);
+  });
+  it('rejects same-task and competing transitions without closing the wrong task', async () => {
+    const initial = await clockIn(jobA);
+    const user = (await User.findById(workerId))!;
+    const base = { jobId: jobA, workTypeId: typeId, expectedEntryId: initial.body.active.id, transitionId: '008b08d4-29f9-4e5d-89fb-a1bbc73529f4' };
+    await expect(switchTask(user, base)).rejects.toThrow('different task');
+    const outcomes = await Promise.allSettled([
+      switchTask(user, { ...base, jobId: jobB }),
+      switchTask(user, { ...base, jobId: jobA2, transitionId: '118b08d4-29f9-4e5d-89fb-a1bbc73529f4' }),
+    ]);
+    expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(outcomes.filter(result => result.status === 'rejected')).toHaveLength(1);
+    const rows = await TimeEntry.find({ workerId }).sort({ startedAt: 1 }).lean();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.endedAt?.getTime()).toBe(rows[1]!.startedAt.getTime());
+    expect(rows[1]!.endedAt).toBeNull();
+  });
+
 });

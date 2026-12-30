@@ -4,6 +4,9 @@ export function formatMinutes(min: number | null): string {
   return `${Math.floor(min / 60)}h ${min % 60}m`;
 }
 
+/** "9h 00m", for workday and task durations. */
+export const formatDuration = (min: number | null) => (min == null ? '—' : `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`);
+
 /** Decimal hours with one place, e.g. 17.1 -> "17.1h". */
 export const formatHoursDecimal = (min: number) => `${(Math.round((min / 60) * 10) / 10).toFixed(1)}h`;
 

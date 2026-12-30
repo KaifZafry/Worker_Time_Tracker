@@ -1,4 +1,5 @@
 import type { Types } from 'mongoose';
+import { env } from '../../config/env.js';
 import { Holiday } from '../../models/Holiday.js';
 import { SickDay } from '../../models/SickDay.js';
 import { User } from '../../models/User.js';
@@ -77,7 +78,7 @@ export async function buildTimeCards(f: { workerId?: string; from?: string; to?:
   for (const e of ts.entries.filter((x) => x.minutes != null)) {
     const list = byWorker.get(e.worker.id) ?? [];
     list.push({
-      startedLocal: e.startedLocal, endedLocal: e.endedLocal!, minutes: e.minutes!, job: e.job.name, workType: e.workType.name,
+      startedLocal: e.startedLocal, endedLocal: e.endedLocal!, minutes: e.minutes!, durationMs: e.durationMs!, startedMs: Date.parse(e.startedAt), workDate: e.workdayStartedLocal.slice(0, 10), isSwitched: e.isSwitched, job: e.job.name, workType: e.workType.name,
       rateCents: e.hourlyRate == null ? null : Math.round(e.hourlyRate * 100), travelMinutes: e.travelMinutes,
       identity: e.identity ? `${e.identity.name}${e.identity.label ? ` (${e.identity.label})` : ''}` : undefined,
     });
@@ -97,6 +98,7 @@ export async function buildTimeCards(f: { workerId?: string; from?: string; to?:
         holidays: holidays.map((x) => ({ date: x.date, label: x.label })),
         sickDates: sickBy.get(u._id.toString()) ?? [],
         currentRateCents: u.hourlyRateCents ?? null,
+        exactPayFrom: env.PAYROLL_EXACT_FROM ?? null,
       });
       return { name: u.name, widths: WIDTHS, rows: cardRows(u.name, org.name, to, card) };
     });

@@ -10,7 +10,7 @@ const schema = new Schema({
   identityId: { type: Schema.Types.ObjectId, ref: 'WorkerIdentity', required: true },
   jobId: { type: Schema.Types.ObjectId, ref: 'Job', required: true },
   workTypeId: { type: Schema.Types.ObjectId, ref: 'WorkType', required: true },
-  action: { type: String, enum: ['in', 'out', 'discard'], required: true },
+  action: { type: String, enum: ['in', 'switch', 'out', 'discard'], required: true },
   recordedAt: { type: Date, required: true },
   receivedAt: { type: Date, required: true },
   reason: { type: String, required: true },

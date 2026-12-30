@@ -14,6 +14,8 @@ import { PendingAttendanceIn } from '../models/PendingAttendanceIn.js';
 import { hash, matchesPair, type SyncEvent } from './attendanceSync.service.js';
 import { rateAt } from './identityRate.service.js';
 import { assertNoAttendanceOverlap } from './attendanceOverlap.service.js';
+import { assertPayrollOpen } from './payrollLock.service.js';
+import { getOrgTimezone } from './org.service.js';
 import { emitToAdmins, emitToUser } from './realtime.service.js';
 
 export async function listOfflineReview(filters: { page?: number; status?: string; workerId?: string; identityId?: string; from?: string; to?: string } = {}) {
@@ -62,7 +64,8 @@ export async function listOfflineReview(filters: { page?: number; status?: strin
     Job.find({ _id: { $in: rows.map((r) => r.jobId) } }, 'name').lean(),
     WorkType.find({ _id: { $in: rows.map((r) => r.workTypeId) } }, 'name').lean(),
   ]);
-  const items = rows.map((r) => ({ id: r._id.toString(), kind: r.kind, eventId: r.eventId, accountId: r.accountId.toString(),
+  const switched = new Set((await OfflineReview.find({ action: 'switch', kind: 'conflict', 'originalPayload.sessionId': { $in: rows.map((r) => r.originalPayload?.sessionId).filter(Boolean) } }, 'originalPayload.sessionId').lean()).map((r) => (r.originalPayload as SyncEvent).sessionId));
+  const items = rows.map((r) => ({ id: r._id.toString(), segmented: switched.has(r.originalPayload?.sessionId), kind: r.kind, eventId: r.eventId, accountId: r.accountId.toString(),
     worker: workers.find((w) => w._id.equals(r.accountId))?.name ?? 'Unknown worker',
     identity: (() => { const i = identities.find((identity) => identity._id.equals(r.identityId)); return i ? `${i.name}${i.label ? ` · ${i.label}` : ''}` : 'Legacy or unavailable identity'; })(),
     job: jobs.find((j) => j._id.equals(r.jobId))?.name ?? 'Unavailable job',
@@ -85,6 +88,7 @@ export async function reverseOfflineResolution(id: string, adminId: string, note
     if (ledger.length !== resolution.eventIds.length || ledger.some(event => !resolution.eventIds.includes(event.eventId) || !event.entryId?.equals(resolution.entryId))) throw AppError.conflict('Resolution acknowledgments are inconsistent; manual investigation is required');
     const entry = await TimeEntry.findOne({ _id: resolution.entryId, workerId: resolution.accountId, voidedAt: null });
     if (!entry) throw AppError.conflict('The linked correction is unavailable or already voided');
+    await assertPayrollOpen([entry], await getOrgTimezone());
     const now = new Date();
     entry.voidedAt = now;
     await entry.save();
@@ -158,7 +162,7 @@ export async function reviewOfflineItem(id: string, adminId: string, note: strin
 }
 
 /** Close one rejected event without asserting that it represents worked time. */
-export async function closeOfflineItem(id: string, adminId: string, note: string) {
+export async function closeOfflineItem(id: string, adminId: string, note: string, wholeWorkday = false) {
   const existing = await OfflineReview.findById(id).lean();
   if (!existing || existing.kind !== 'conflict') throw AppError.notFound('Conflict not found');
   return withAttendanceTransaction(existing.accountId, async () => {
@@ -167,6 +171,16 @@ export async function closeOfflineItem(id: string, adminId: string, note: string
     if (await AttendanceEvent.exists({ accountId: item.accountId, eventId: item.eventId })) throw AppError.conflict('This event has already been acknowledged');
     item.closedAt = new Date(); item.closedBy = new Types.ObjectId(adminId); item.closureNote = note;
     await item.save();
+    const original = item.originalPayload as SyncEvent | undefined;
+    if (wholeWorkday && original) {
+      // The remaining rejected events of the same device session; accepted ones already have time entries.
+      const siblings = await OfflineReview.find({ accountId: item.accountId, kind: 'conflict', closedAt: null, 'originalPayload.deviceId': original.deviceId, 'originalPayload.sessionId': original.sessionId });
+      for (const sibling of siblings) {
+        if (await AttendanceEvent.exists({ accountId: item.accountId, eventId: sibling.eventId })) continue;
+        sibling.closedAt = item.closedAt; sibling.closedBy = item.closedBy; sibling.closureNote = note;
+        await sibling.save();
+      }
+    }
     return { id: item.id, closedAt: item.closedAt.toISOString() };
   });
 }
@@ -185,6 +199,10 @@ export async function resolveOfflineItem(id: string, adminId: string, note: stri
       if (prior.reversedAt) throw AppError.conflict('This correction has been reversed; use the replacement workflow');
       if (!prior.entryId.equals(correctionEntryId) || !prior.eventIds.includes(original.eventId)) throw AppError.conflict('This session was already resolved differently');
       return { id: prior._id.toString(), entryId: prior.entryId.toString() };
+    }
+    const session = { 'originalPayload.deviceId': original.deviceId, 'originalPayload.sessionId': original.sessionId };
+    if (original.action === 'switch' || await OfflineReview.exists({ accountId: item.accountId, kind: 'conflict', action: 'switch', ...session })) {
+      throw AppError.conflict('This workday contains task switches. Add or edit one audited time entry per task in Timesheets, then close the workday\'s events here.');
     }
     const other = await OfflineReview.findOne({ accountId: item.accountId, kind: 'conflict', 'originalPayload.deviceId': original.deviceId, 'originalPayload.sessionId': original.sessionId, action: original.action === 'in' ? 'out' : 'in' }).lean();
     const counterpart = other?.originalPayload as SyncEvent | undefined;

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { holidayCtrl, identityCtrl, workerCtrl, workTypeCtrl, zoneCtrl, offlineReviewCtrl } from '../controllers/admin.controller.js';
+import { holidayCtrl, identityCtrl, workerCtrl, workTypeCtrl, zoneCtrl, offlineReviewCtrl, correctionCtrl, payrollCtrl } from '../controllers/admin.controller.js';
 import { dashboardCtrl, incidentCtrl } from '../controllers/incident.controller.js';
 import { jobCtrl } from '../controllers/job.controller.js';
 import { timesheetCtrl } from '../controllers/timesheet.controller.js';
@@ -16,6 +16,12 @@ adminRoutes.post('/offline-review/:id/resolve', offlineReviewCtrl.resolve);
 adminRoutes.post('/offline-review/:id/close', offlineReviewCtrl.close);
 adminRoutes.post('/offline-resolutions/:id/reverse', offlineReviewCtrl.reverse);
 adminRoutes.post('/offline-resolutions/:id/replace', offlineReviewCtrl.replace);
+
+adminRoutes.get('/task-corrections', correctionCtrl.list);
+adminRoutes.post('/task-corrections/:id/approve', correctionCtrl.approve);
+adminRoutes.post('/task-corrections/:id/reject', correctionCtrl.reject);
+adminRoutes.get('/payroll-lock', payrollCtrl.getLock);
+adminRoutes.put('/payroll-lock', payrollCtrl.setLock);
 
 adminRoutes.get('/work-types', workTypeCtrl.list);
 adminRoutes.post('/work-types', v(s.workTypeCreateSchema), workTypeCtrl.create);

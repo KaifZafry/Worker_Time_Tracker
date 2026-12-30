@@ -1,16 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { useOfflineWorker } from './OfflineWorker';
 
 export interface SickSummary { allowed: number; used: number; remaining: number; recordedToday: boolean }
 export interface ClockStatus {
   serverNow: string;
   minimumMinutes?: number;
+  /** Rollout capability reported by the server; cached for offline use. */
+  taskSwitchEnabled?: boolean;
   identities?: { id: string; name: string; label: string }[];
   active: null | {
     id: string;
     identity?: { id: string; name: string; label: string };
+    /** When the workday started; switching tasks never changes it. */
     startedAt: string;
+    /** When the current task started. Absent only in state cached by older versions. */
+    taskStartedAt?: string;
+    /** Event that started the current task, for workdays recorded on this device. */
+    taskId?: string;
+    deviceTracked?: boolean;
     isTailgate: boolean;
     travelMinutes: number;
     minimumMinutes: number;
@@ -85,6 +93,23 @@ export function useClockOut() {
     mutationFn: () => offline?.snapshot ? offline.record('out') : api<ClockStatus>('/worker/clock/out', { method: 'POST' }),
     onSuccess: (s) => { qc.setQueryData(CLOCK_KEY, s); window.dispatchEvent(new Event('wsn-attendance-saved')); },
     onError: () => qc.invalidateQueries({ queryKey: CLOCK_KEY }),
+  });
+}
+
+/** Queue the switch on this device (online or not); without device storage, call the server directly. */
+export function useSwitchTask() {
+  const qc = useQueryClient();
+  const offline = useOfflineWorker();
+  return useMutation({
+    networkMode: 'always',
+    // The transitionId makes a retry after a lost response return the original switch.
+    retry: (failures, error) => failures < 2 && error instanceof TypeError,
+    mutationFn: async ({ active, jobId, workTypeId, transitionId }: { active: NonNullable<ClockStatus['active']>; jobId: string; workTypeId: string; transitionId: string }) =>
+      offline?.snapshot
+        ? offline.record('switch', { identityId: active.identity?.id ?? '', jobId, workTypeId, isTailgate: false }, active.taskId ?? active.id)
+        : api<ClockStatus>('/worker/clock/switch-task', { method: 'POST', body: { jobId, workTypeId, expectedEntryId: active.id, transitionId } }),
+    onSuccess: (s) => { qc.setQueryData(CLOCK_KEY, s); window.dispatchEvent(new Event('wsn-attendance-saved')); },
+    onError: (error) => { if (error instanceof ApiError) void qc.invalidateQueries({ queryKey: CLOCK_KEY }); },
   });
 }
 

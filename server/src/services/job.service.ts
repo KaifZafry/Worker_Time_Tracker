@@ -8,6 +8,7 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export interface JobStats {
   labourHours: number;
+  labourMinutes: number;
   travelHours: number;
   loads: number;
   workers: number;
@@ -38,6 +39,7 @@ async function statsByJob(jobIds: mongoose.Types.ObjectId[]): Promise<Map<string
       r._id.toString(),
       {
         labourHours: Math.round((r.ms / 3_600_000) * 10) / 10,
+        labourMinutes: Math.round(r.ms / 60_000),
         travelHours: Math.round((r.travelMin / 60) * 10) / 10,
         loads: 0,
         workers: r.workers.length,
@@ -65,7 +67,7 @@ function toDto(j: JobLean, zoneNames: Map<string, string>, stats: Map<string, Jo
     contractValue: j.contractValueCents == null ? null : j.contractValueCents / 100,
     isCamp: !!j.isCamp,
     status: j.status,
-    stats: stats.get(j._id.toString()) ?? { labourHours: 0, travelHours: 0, loads: 0, workers: 0 },
+    stats: stats.get(j._id.toString()) ?? { labourHours: 0, labourMinutes: 0, travelHours: 0, loads: 0, workers: 0 },
   };
 }
 

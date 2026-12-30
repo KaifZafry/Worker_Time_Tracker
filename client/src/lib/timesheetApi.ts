@@ -16,6 +16,8 @@ export interface Entry {
   isTailgate: boolean;
   hourlyRate: number | null;
   isEdited: boolean;
+  isSwitched: boolean;
+  workdayStartedLocal: string;
 }
 export interface TimesheetResult {
   timezone: string;
@@ -25,6 +27,7 @@ export interface TimesheetResult {
   pageSize: number;
   totalPages: number;
   totalHours: number; // across all pages
+  totalMinutes: number; // exact elapsed time, rounded once
   entries: Entry[];
 }
 export interface TimesheetFilters {

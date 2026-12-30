@@ -112,3 +112,9 @@ The discard event extends the synchronization protocol. Deploy the server before
 the updated client. Older servers reject discard events, leaving them queued until
 the server is updated. Browser storage remains vulnerable to eviction and device
 loss; a device that remains offline cannot guarantee delivery.
+
+Task switches use the same queue, sequence numbers and sync endpoint (event action
+`switch`). A complete offline workday commits atomically; an incomplete one waits
+as staged events. The retry delay resets when the connection returns. See
+[TASK_SWITCHING_ROLLOUT.md](TASK_SWITCHING_ROLLOUT.md) for rollout order, rollback
+and limits. The earlier statements in this file about production readiness still apply.

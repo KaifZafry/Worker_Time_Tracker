@@ -29,17 +29,18 @@ Built with the MERN stack in TypeScript. Time is stored authoritatively on the s
 **Worker app** (mobile-first, dark theme)
 - Large circular **Clock In / Clock Out** button with job selection, work-type selection and a Tailgate / Safety Meeting toggle
 - Live working timer that survives refreshes, reconnects and device changes (state is read from the server)
-- Unpaid **sick-day** recording against a yearly allowance
-- **Short-session rule**: a session under 15 minutes can't be saved; the worker keeps working or discards it (kept as a voided, audited record, never counted)
+- **Continuous workday**: clock in once, use **Switch Task** to change job or work type during the day, clock out once. Works offline too.
+- **Short sessions**: workers can clock out without a 15-minute minimum. Existing discarded records remain voided and auditable.
 - **Incident reports** with a description and up to 5 photos (compressed on the device before upload)
 - Confirmation before clocking out, and haptic feedback on supported phones
-- **History** with daily groupings, a this-week total and a rolling 14-day total
+- **History** grouped by workday, with an audited **Edit Task** correction for a wrong job or work type, a this-week total and a rolling 14-day total
 
 **Admin app** (light theme, navy sidebar)
 - **Dashboard**: active workers, hours today / this week, attention alerts (open incidents, very short entries), incident reports with date range and photos, currently working with live timers, today's activity — updated live over Socket.IO
 - **Manage**: work types, workers (hourly rate, password reset, deactivate / activate, delete), zones with a symmetric travel-time matrix, statutory holidays (BC pre-fill)
 - **Jobs**: create / edit, active / completed lifecycle, search, per-job labour, travel and worker statistics
 - **Timesheets**: filter by worker, job, work type, date range and *Edited*; paged (50 per page) with totals across the whole filter; add and edit entries; per-entry audit history
+- **Payroll lock**: finalize payroll through a date; later worker corrections in that period need approval
 - **Reports** (CSV and Excel): a **Job report** (hours and travel per worker), a **Worker Time Card** (weekly blocks, daily overtime, stat holidays, unpaid sick days and a pay stub) and a **Detailed entries** export
 
 ## Tech stack
@@ -133,7 +134,9 @@ All server settings are validated at startup (`server/src/config/env.ts`); the p
 | `JWT_SECRET` | Session signing secret, at least 32 characters | *required* |
 | `SESSION_HOURS` | Session lifetime in hours | `168` |
 | `CLIENT_ORIGIN` | Allowed CORS origin for the web app | `http://localhost:5173` |
-| `SHORT_ENTRY_MINUTES` | Minimum session length that can be saved; `0` disables the rule | `15` |
+| `SHORT_ENTRY_MINUTES` | Legacy short-session discard and alert threshold; it does not restrict clock-out | `15` |
+| `TASK_SWITCH_ENABLED` | Employee Switch Task (`true`/`false`). Turning it off never blocks finishing or syncing existing workdays | on; **off in production** |
+| `PAYROLL_EXACT_FROM` | First workday (`YYYY-MM-DD`) paid from exact elapsed time; needs client approval, see Q25 in the open questions | unset (original rounding) |
 | `UPLOAD_DIR` | Legacy disk photo directory (private); new incident photos are stored in MongoDB | `./uploads` |
 | `SEED_ORG_NAME` / `SEED_ORG_TIMEZONE` | Organization created by `npm run seed`; timezone is an IANA name | `WSN` / `America/Vancouver` |
 | `SEED_ADMIN_NAME` / `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | First admin created by `npm run seed` (password ≥ 10 chars) | — |
@@ -159,13 +162,13 @@ Generate a secret with `node -e "console.log(require('crypto').randomBytes(48).t
 cd server && npm test
 ```
 
-The suite (86 tests) runs against an in-memory MongoDB (downloaded on first run), so no database setup is needed. It covers authentication and role enforcement, master-data CRUD, the one-active-session guarantee under concurrent requests, travel and sick-day rules, the short-session rule, timezone and DST handling, timesheet editing with audit, report generation (including the reference time card reproduced to the cent), incident upload validation, the dashboard, and Socket.IO authentication and event delivery.
+The suite runs against an in-memory MongoDB (downloaded on first run), so no database setup is needed. It covers authentication and role enforcement, master-data CRUD, the one-active-session guarantee under concurrent requests, travel and sick-day rules, the short-session rule, timezone and DST handling, timesheet editing with audit, report generation (including the reference time card reproduced to the cent), incident upload validation, the dashboard, and Socket.IO authentication and event delivery.
 
 ```bash
 cd client && npm test
 ```
 
-The client suite (Vitest, Testing Library, jsdom; 13 tests) runs against a mocked `fetch`. It covers the clock flow end to end (job -> work type -> clock in, confirmed clock-out, the under-15-minute rule), the shared modal's focus and keyboard behaviour, and the formatting helpers. The client is also verified by type-checking and building.
+The client suite (Vitest, Testing Library, jsdom) runs against a mocked `fetch`. It covers the clock flow end to end (job -> work type -> clock in, confirmed clock-out, short sessions, task switching), History corrections, the shared modal's focus and keyboard behaviour, and the formatting helpers. The client is also verified by type-checking and building.
 
 An experimental offline attendance flow and its browser test are documented in
 [Offline implementation status](docs/OFFLINE_IMPLEMENTATION_STATUS.md). Review
@@ -179,7 +182,8 @@ the documented recovery and deployment limitations before using it for attendanc
 - **Overtime and pay.** The Worker Time Card applies daily overtime (first 10 h regular, 10-12 h at 1.5x, beyond 12 h at 2x), stat-holiday pay and travel using integer arithmetic. The rules live in one module, `server/src/services/reports/payRules.ts`, and were derived from the reference time card; see [docs/API_CONTRACT.md](docs/API_CONTRACT.md#pay-rules-used-by-the-time-card) and the open questions for what is still assumed.
 - **Pay-rate snapshots.** Each time entry stores the worker's hourly rate at the time it was created, so later rate changes never rewrite history. Money is stored as integer cents.
 - **Audit trail.** Manual timesheet creates and edits write an append-only `TimeEntryAudit` record with field-level before/after values, the editor and an optional reason. Edits use optimistic concurrency so a concurrent clock-out is never silently overwritten.
-- **Short sessions.** The age check is part of the same atomic update that closes a session, so it cannot be bypassed by racing requests. Discarding is only possible while a session is still under the minimum, so completed work cannot be erased; discarded sessions are voided (not deleted) and excluded from every total, export and check.
+- **Continuous workday.** Each task is one `TimeEntry`; entries after the first point to it with `workdayId`. A switch closes one entry and opens the next at the same instant in one transaction. See [Task switching rollout](docs/TASK_SWITCHING_ROLLOUT.md).
+- **Short sessions.** Sessions of any length can be saved. Discarding is only possible while a session is still under `SHORT_ENTRY_MINUTES`, so completed work cannot be erased; discarded sessions are voided (not deleted) and excluded from every total, export and check.
 - **Realtime.** Socket.IO events carry no data, only a signal to refetch, so authorization is always enforced by the REST API. Sockets use the same session cookie and revocation rules; admins and workers are in separate rooms.
 - **Layering.** Routes → validators → controllers → services → models. Controllers contain no business logic; every error is returned through one handler as `{ error: { code, message, details? } }`.
 
@@ -211,4 +215,4 @@ See [docs/API_CONTRACT.md](docs/API_CONTRACT.md) for the endpoint reference.
 
 ## Open requirements
 
-Several business rules are not specified by the reference designs and are **deliberately not implemented** until confirmed. They are tracked, with the assumptions currently in force, in [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md): weekly overtime and pay-period rules, camp pay, load slips, worker self-editing of entries, and the exact fields and notification rules for incident reports.
+Several business rules are not specified by the reference designs and are **deliberately not implemented** until confirmed. They are tracked, with the assumptions currently in force, in [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md): weekly overtime and pay-period rules, the start date for exact-minute pay, camp pay, load slips, and the exact fields and notification rules for incident reports.

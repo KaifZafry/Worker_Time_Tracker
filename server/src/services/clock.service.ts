@@ -6,7 +6,8 @@ import type { UserDoc } from '../models/User.js';
 import { WorkType } from '../models/WorkType.js';
 import { WorkerIdentity } from '../models/WorkerIdentity.js';
 import { User } from '../models/User.js';
-import { env } from '../config/env.js';
+import { AttendanceEvent } from '../models/AttendanceEvent.js';
+import { env, taskSwitchEnabled } from '../config/env.js';
 import { TimeEntryAudit } from '../models/TimeEntryAudit.js';
 import { AppError } from '../utils/AppError.js';
 import { startOfLocalDay } from '../utils/time.js';
@@ -82,31 +83,68 @@ export async function clockIn(user: UserDoc, input: { jobId: string; workTypeId:
   return getClockStatus(user);
 }
 
+type OpenSegment = NonNullable<Awaited<ReturnType<typeof findOpenSegment>>>;
+export const findOpenSegment = (accountId: Types.ObjectId, id: string | Types.ObjectId) =>
+  TimeEntry.findOne({ _id: id, workerId: accountId, endedAt: null, voidedAt: null });
+
 /**
- * Closes the open session. A session shorter than SHORT_ENTRY_MINUTES cannot be closed: the worker must
- * keep working or discard it (see discardSession). The age check is part of the atomic update itself.
+ * The one task transition, used by the online endpoint and offline synchronization alike. Closes the open
+ * segment and starts the next at the same instant, keeping the workday, identity and rate snapshot.
+ * Must run inside the account's attendance transaction.
  */
+export async function applyTransition(open: OpenSegment, next: { jobId: string; workTypeId: string; isTailgate: boolean; transitionId: string; at: Date }) {
+  const job = await Job.findById(next.jobId);
+  const type = await WorkType.findById(next.workTypeId);
+  if (!job || job.status !== 'active' || !type || !type.isActive) throw AppError.badRequest('Select an active job and work type');
+  if (open.jobId.equals(job._id) && open.workTypeId.equals(type._id)) throw AppError.badRequest('Select a different task');
+  if (next.at <= open.startedAt) throw AppError.conflict('Task transition must occur after the task starts');
+  await assertNoAttendanceOverlap(open.workerId, open.startedAt, null, open.id);
+  open.endedAt = next.at;
+  await open.save();
+  return TimeEntry.create({
+    workerId: open.workerId, identityId: open.identityId, jobId: job._id, workTypeId: type._id, zoneId: job.zoneId,
+    startedAt: next.at, isTailgate: next.isTailgate, hourlyRateCentsSnapshot: open.hourlyRateCentsSnapshot,
+    travelMinutes: await travelBetween(open.zoneId, job.zoneId),
+    workdayId: open.workdayId ?? open._id, workdayStartedAt: open.workdayStartedAt ?? open.startedAt,
+    transitionId: next.transitionId, transitionFromId: open._id,
+  });
+}
+
+/** Whether a device's event stream recorded this segment; only that device can continue the stream. */
+export const isDeviceTracked = async (accountId: Types.ObjectId, entryId: string | Types.ObjectId) =>
+  !!(await AttendanceEvent.exists({ accountId, entryId, action: { $in: ['in', 'switch'] } }));
+
+/** Switch the running task online. Retrying an accepted transition returns the current state. */
+export async function switchTask(user: UserDoc, input: { jobId: string; workTypeId: string; expectedEntryId: string; transitionId: string }) {
+  const changed = await withAttendanceTransaction(user._id, async () => {
+    const currentUser = await User.findById(user._id).orFail();
+    if (!currentUser.isActive || currentUser.tokenVersion !== user.tokenVersion) throw AppError.unauthorized('Session expired');
+    const prior = await TimeEntry.findOne({ workerId: user._id, transitionId: input.transitionId }).lean();
+    if (prior) {
+      // A later audited correction may legitimately have changed the task this transition started.
+      const sameTask = prior.editedAt || (prior.jobId.equals(input.jobId) && prior.workTypeId.equals(input.workTypeId));
+      if (!sameTask || !prior.transitionFromId?.equals(input.expectedEntryId)) throw AppError.conflict('Transition ID was already used for different data');
+      return false;
+    }
+    if (!taskSwitchEnabled()) throw AppError.forbidden('Switching tasks is not available yet');
+    const open = await findOpenSegment(user._id, input.expectedEntryId);
+    if (!open) throw AppError.conflict('The active task has changed. Reload and try again.');
+    if (await isDeviceTracked(user._id, open._id)) throw AppError.conflict('This workday is recorded on another device. Switch tasks on that device.');
+    await applyTransition(open, { ...input, isTailgate: false, at: new Date() });
+    return true;
+  });
+  if (changed) { emitToAdmins(); emitToUser(user.id); }
+  return getClockStatus(user);
+}
+
+/** Close any active attendance interval using the authoritative server time. */
 async function clockOutTransaction(user: UserDoc) {
   const now = new Date();
   const closed = await TimeEntry.findOneAndUpdate(
-    { workerId: user._id, endedAt: null, startedAt: { $lte: new Date(now.getTime() - SHORT_MS) } },
-    { $set: { endedAt: now } },
-    { new: true },
+    { workerId: user._id, endedAt: null, startedAt: { $lte: now } },
+    { $set: { endedAt: now } }, { new: true },
   );
-  if (!closed) {
-    const open = await TimeEntry.findOne({ workerId: user._id, endedAt: null }).lean();
-    if (!open) throw AppError.conflict('You are not clocked in');
-    throw new AppError(
-      409,
-      'SHORT_ENTRY',
-      `Sessions under ${env.SHORT_ENTRY_MINUTES} minutes cannot be saved. Keep working or discard this session.`,
-      {
-        minutesWorked: Math.floor((now.getTime() - open.startedAt.getTime()) / 60_000),
-        minimumMinutes: env.SHORT_ENTRY_MINUTES,
-        canClockOutAt: new Date(open.startedAt.getTime() + SHORT_MS).toISOString(),
-      },
-    );
-  }
+  if (!closed) throw AppError.conflict('You are not clocked in or the recorded start is in the future');
 }
 
 export async function clockOut(user: UserDoc) {
@@ -123,7 +161,7 @@ export async function clockOut(user: UserDoc) {
 async function discardSessionTransaction(user: UserDoc) {
   const now = new Date();
   const voided = await TimeEntry.findOneAndUpdate(
-    { workerId: user._id, endedAt: null, startedAt: { $gt: new Date(now.getTime() - SHORT_MS) } },
+    { workerId: user._id, endedAt: null, workdayId: null, startedAt: { $gt: new Date(now.getTime() - SHORT_MS) } },
     { $set: { endedAt: now, voidedAt: now } },
     { new: true },
   );
@@ -163,17 +201,21 @@ export async function getClockStatus(user: UserDoc) {
   const activeIdentity = open?.identityId ? await WorkerIdentity.findOne({ _id: open.identityId, accountId: user._id }).lean() : null;
   return {
     serverNow: new Date().toISOString(),
-    minimumMinutes: env.SHORT_ENTRY_MINUTES,
+    minimumMinutes: 0,
+    taskSwitchEnabled: taskSwitchEnabled(),
     identities: choices,
     active: open
       ? {
           id: open._id.toString(),
           identity: activeIdentity ? { id: activeIdentity._id.toString(), name: activeIdentity.name, label: activeIdentity.label ?? '' } : { id: user.id as string, name: user.name, label: '' },
-          startedAt: open.startedAt.toISOString(),
+          startedAt: (open.workdayStartedAt ?? open.startedAt).toISOString(),
+          taskStartedAt: open.startedAt.toISOString(),
+          // Continued from another device's event stream: this device must not add switches to it.
+          deviceTracked: await isDeviceTracked(user._id, open._id),
           isTailgate: open.isTailgate,
           travelMinutes: open.travelMinutes,
-          minimumMinutes: env.SHORT_ENTRY_MINUTES,
-          canClockOutAt: new Date(open.startedAt.getTime() + SHORT_MS).toISOString(),
+          minimumMinutes: 0,
+          canClockOutAt: (open.workdayStartedAt ?? open.startedAt).toISOString(),
           job: { id: open.jobId.toString(), name: job?.name ?? '', address: job?.address ?? '' },
           workType: { id: open.workTypeId.toString(), name: workType?.name ?? '' },
         }

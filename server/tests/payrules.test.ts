@@ -43,11 +43,31 @@ describe('time card reproduces the reference sheet (Bevan Nicol, period ending O
   it('pay stub lines and total match to the cent', () => {
     expect(card.stub!.lines).toEqual([
       { label: 'Regular Time', h100: 3420, rateCents: 3000, amountCents: 102600 },
-      { label: 'OT 1.5×', h100: 288, rateCents: 4500, amountCents: 12960 },
-      { label: 'OT 2×', h100: 2148, rateCents: 6000, amountCents: 128880 },
+      { label: 'OT 1.5×', h100: 288, rateCents: 4500, amountCents: 12975 },
+      { label: 'OT 2×', h100: 2148, rateCents: 6000, amountCents: 128900 },
       { label: 'Stat Pay', h100: 800, rateCents: 3000, amountCents: 24000 },
     ]);
-    expect(card.stub!.totalCents).toBe(268440); // $2,684.40
+    expect(card.stub!.totalCents).toBe(268475); // Exact elapsed time, rounded only to cents
+  });
+});
+
+describe('pricing policy cutoff', () => {
+  const run = (exactPayFrom: string | null, entries: CardEntry[]) => computeTimeCard({ entries, holidays: [], sickDates: [], currentRateCents: 3000, exactPayFrom });
+  const odd = (date: string) => entry(date, '08:00', '08:10', 10, 3000, { durationMs: 10 * 60_000 }); // 0.1666 h
+  it('prices rounded hours before the cutoff and exact time from it', () => {
+    expect(run(null, [odd('2026-10-20')]).stub!.totalCents).toBe(510); // 0.17 h, as before
+    expect(run('2026-10-21', [odd('2026-10-20')]).stub!.totalCents).toBe(510);
+    expect(run('2026-10-20', [odd('2026-10-20')]).stub!.totalCents).toBe(500);
+    expect(run('2026-10-21', [odd('2026-10-20'), odd('2026-10-21')]).stub!.totalCents).toBe(1010);
+  });
+  it('always prices switched workdays exactly and keeps an overnight workday on its first day', () => {
+    const card = run(null, [
+      entry('2026-10-20', '20:00', '02:00', 360, 3000, { durationMs: 6 * 3_600_000, workDate: '2026-10-20' }),
+      entry('2026-10-21', '02:00', '07:00', 300, 3000, { durationMs: 5 * 3_600_000, workDate: '2026-10-20', isSwitched: true }),
+    ]);
+    expect(card.weeks[0]!.rows).toHaveLength(1);
+    expect(card.weeks[0]).toMatchObject({ h100: 1100, reg: 1000, ot15: 100 });
+    expect(card.stub!.totalCents).toBe(30000 + 4500);
   });
 });
 
@@ -83,5 +103,17 @@ describe('edge cases', () => {
     expect(c.stub!.lines.find((l) => l.label === 'Travel')).toMatchObject({ h100: 75, amountCents: 2250 });
     expect(c.weeks[0]!.rows.map((r) => r.kind)).toEqual(['day', 'sick']);
     expect(c.stub!.totalCents).toBe(12000 + 2250); // the sick day adds nothing
+  });
+});
+
+
+describe('exact elapsed payroll', () => {
+  it('does not change total pay when a workday is split at fractional-minute boundaries', () => {
+    const card = (entries: CardEntry[]) => computeTimeCard({ entries, holidays: [], sickDates: [], currentRateCents: 3000 });
+    const whole = entry('2026-10-20', '08:00', '09:00', 60, 3000, { durationMs: 3_600_000 });
+    const a = entry('2026-10-20', '08:00', '08:00', 0, 3000, { durationMs: 20_000 });
+    const b = entry('2026-10-20', '08:00', '09:00', 60, 3000, { durationMs: 3_580_000 });
+    expect(card([a, b]).stub?.totalCents).toBe(card([whole]).stub?.totalCents);
+    expect(card([a, b]).stub?.totalCents).toBe(3000);
   });
 });

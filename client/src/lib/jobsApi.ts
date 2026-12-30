@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 
-export interface JobStats { labourHours: number; travelHours: number; loads: number; workers: number }
+export interface JobStats { labourHours: number; labourMinutes: number; travelHours: number; loads: number; workers: number }
 export interface Job {
   id: string;
   name: string;

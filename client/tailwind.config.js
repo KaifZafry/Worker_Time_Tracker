@@ -8,7 +8,7 @@ export default {
         // Pearl & Royal Indigo. The neutral and accent scales are remapped so every existing
         // `slate-*` / `blue-*` utility picks up the theme (and its dark variants) without per-page edits.
         sidebar: { DEFAULT: '#1C2145', active: '#353B76' },
-        worker: { bg: '#050816', card: '#0f172a', line: '#1e293b', muted: '#64748b' },
+        worker: { bg: '#050816', card: '#0f172a', line: '#1e2a45', muted: '#8d9cc0', ink: '#eef2ff', soft: '#b6c3e2', teal: '#10cbb6', go: '#10d5a2', warn: '#ff9349', stop: '#bd243a' },
         page: '#F6F7FC',
         slate: {
           50: '#F6F7FC', 100: '#EEF0F9', 200: '#E7E9F4', 300: '#CFD2E6', 400: '#9095B0',

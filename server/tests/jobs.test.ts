@@ -95,7 +95,7 @@ describe('jobs', () => {
       { jobId, workerId: w2, startedAt: t(14), endedAt: null }, // still running: excluded
     ]);
     const res = await admin.get('/api/admin/jobs');
-    expect(res.body.jobs[0].stats).toEqual({ labourHours: 7.5, travelHours: 0, loads: 0, workers: 2 });
+    expect(res.body.jobs[0].stats).toEqual({ labourHours: 7.5, labourMinutes: 450, travelHours: 0, loads: 0, workers: 2 });
   });
 
   it('is forbidden to workers', async () => {

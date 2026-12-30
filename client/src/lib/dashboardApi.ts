@@ -7,7 +7,7 @@ export interface Dashboard {
   timezone: string;
   serverNow: string;
   today: string;
-  stats: { activeNow: number; workersToday: number; hoursToday: number; hoursWeek: number };
+  stats: { activeNow: number; workersToday: number; hoursToday: number; hoursWeek: number; minutesToday: number; minutesWeek: number };
   attention: AttentionAlert[];
   currentlyWorking: { entryId: string; workerId: string; name: string; identity?: string; job: string; workType: string; startedAt: string }[];
   activity: { workerId: string; name: string; isActive: boolean; totalMinutes: number; entries: ActivityEntry[] }[];

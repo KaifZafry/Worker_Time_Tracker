@@ -11,7 +11,7 @@ export function useRealtime() {
   useEffect(() => {
     const socket = io({ withCredentials: true });
     const refreshAdmin = () => {
-      for (const key of ['dashboard', 'incidents', 'timesheets', 'jobs'] as const) qc.invalidateQueries({ queryKey: ['admin', key] });
+      for (const key of ['dashboard', 'incidents', 'timesheets', 'jobs', 'task-corrections', 'offline-review', 'payroll-lock'] as const) qc.invalidateQueries({ queryKey: ['admin', key] });
     };
     const refreshWorker = () => qc.invalidateQueries({ queryKey: ['worker'] });
     socket.on('dashboard:changed', refreshAdmin);

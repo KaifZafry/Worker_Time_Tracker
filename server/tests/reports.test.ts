@@ -7,8 +7,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 process.env.NODE_ENV = 'test';
 process.env.MONGODB_URI = 'mongodb://placeholder';
 process.env.JWT_SECRET = 'test-secret-test-secret-test-secret-123';
+process.env.PAYROLL_EXACT_FROM = '2026-01-01';
 
 const { createApp } = await import('../src/app.js');
+const { env } = await import('../src/config/env.js');
 const { User } = await import('../src/models/User.js');
 const { Zone } = await import('../src/models/Zone.js');
 const { Job } = await import('../src/models/Job.js');
@@ -153,10 +155,10 @@ describe('Report 2: worker time card (reference: Bevan Nicol, period ending Oct 
     expect(all).toContain('Totals | 58.56');
 
     expect(all).toContain('Regular Time | 34.2 | 30 | 1026');
-    expect(all).toContain('OT 1.5× | 2.88 | 45 | 129.6');
-    expect(all).toContain('OT 2× | 21.48 | 60 | 1288.8');
+    expect(all).toContain('OT 1.5× | 2.88 | 45 | 129.75');
+    expect(all).toContain('OT 2× | 21.48 | 60 | 1289');
     expect(all).toContain('Stat Pay | 8 | 30 | 240');
-    expect(all).toContain('TOTAL PAY | 2684.4');
+    expect(all).toContain('TOTAL PAY | 2684.75');
     expect(all).toContain('Base rate: $30.00/hr · OT 1.5×: $45.00/hr · OT 2×: $60.00/hr');
 
     const ws = wb.worksheets[0]!;
@@ -166,11 +168,23 @@ describe('Report 2: worker time card (reference: Bevan Nicol, period ending Oct 
     expect(ws.getCell(`A${totalPay}`).fill).not.toMatchObject({ fgColor: { argb: 'FF334155' } }); // the bar only spans E-H like the reference
   });
 
+  it('keeps the original amounts for days before the exact-pricing cutoff', async () => {
+    const saved = env.PAYROLL_EXACT_FROM;
+    try {
+      for (const cutoff of [undefined, '2026-10-29']) {
+        env.PAYROLL_EXACT_FROM = cutoff;
+        const res = await admin.get(`/api/admin/reports/export?${q('&format=csv')}`);
+        expect(res.text).toContain(',,,,OT 1.5×,2.88,45.00,129.60');
+        expect(res.text).toContain(',,,,TOTAL PAY,,,2684.40');
+      }
+    } finally { env.PAYROLL_EXACT_FROM = saved; }
+  });
+
   it('CSV carries the same figures', async () => {
     const res = await admin.get(`/api/admin/reports/export?${q('&format=csv')}`);
     expect(res.headers['content-disposition']).toBe('attachment; filename="time-card_Bevan_Nicol_2026-10-28.csv"');
     expect(res.text).toContain('Week Total,,,58.56,Reg: 34.2 | D-OT 1.5×: 2.88 | D-OT 2×: 21.48');
-    expect(res.text).toContain(',,,,TOTAL PAY,,,2684.40');
+    expect(res.text).toContain(',,,,TOTAL PAY,,,2684.75');
     expect(res.text).toContain('Oct 12,— STAT: Thanksgiving —');
   });
 
@@ -180,7 +194,7 @@ describe('Report 2: worker time card (reference: Bevan Nicol, period ending Oct 
     const res = await admin.get(`/api/admin/reports/export?${q('&format=csv')}`);
     expect(res.text).toContain('Oct 23,,,,,,,Sick,');
     expect(res.text).toContain(',,,,Travel,0.75,30.00,22.50');
-    expect(res.text).toContain(',,,,TOTAL PAY,,,2706.90');
+    expect(res.text).toContain(',,,,TOTAL PAY,,,2707.25');
   });
 
   it('all workers: one card per worker with activity, sorted by name; workers without a rate get hours only', async () => {

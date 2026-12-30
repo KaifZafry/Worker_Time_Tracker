@@ -12,6 +12,13 @@ const timeEntrySchema = new Schema(
     // UTC instants: server time for online clocks, validated device time for synchronized events.
     startedAt: { type: Date, required: true },
     endedAt: { type: Date, default: null },
+    // A workday is the first segment plus every segment whose workdayId points at it. Each segment is one
+    // payable interval; there is no separate parent record, so nothing can be counted twice. The first
+    // segment, legacy records and manual entries leave these null (see utils/workday.ts).
+    workdayId: { type: Schema.Types.ObjectId, ref: 'TimeEntry', default: null },
+    workdayStartedAt: { type: Date, default: null },
+    transitionId: { type: String },
+    transitionFromId: { type: Schema.Types.ObjectId, ref: 'TimeEntry' },
     // Tailgate / safety meeting flag. No pay effect (Q13 default).
     isTailgate: { type: Boolean, default: false },
     // Worker's rate at clock-in, so later rate changes never rewrite history. Null = no rate set.
@@ -33,6 +40,10 @@ timeEntrySchema.index(
   { unique: true, partialFilterExpression: { endedAt: { $type: 'null' } }, name: 'one_active_entry_per_worker' },
 );
 timeEntrySchema.index({ workerId: 1, startedAt: -1 });
+timeEntrySchema.index({ workerId: 1, transitionId: 1 }, { unique: true, partialFilterExpression: { transitionId: { $type: 'string' } } });
+// Segments belong to the day their workday started on, so date-range queries also search by this field.
+timeEntrySchema.index({ workdayStartedAt: -1 }, { partialFilterExpression: { workdayStartedAt: { $type: 'date' } }, name: 'switched_segment_workday_start' });
+timeEntrySchema.index({ workdayId: 1, startedAt: 1 }, { partialFilterExpression: { workdayId: { $type: 'objectId' } }, name: 'workday_segments' });
 // Admin timesheet list (date range, newest first) and per-job views.
 timeEntrySchema.index({ startedAt: -1 });
 timeEntrySchema.index({ jobId: 1, startedAt: -1 });

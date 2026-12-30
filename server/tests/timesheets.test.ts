@@ -242,3 +242,20 @@ describe('worker history', () => {
     expect((await request(app).get('/api/worker/history')).status).toBe(401);
   });
 });
+
+
+describe('exact duration aggregation', () => {
+  it('aggregates sub-minute entries before rounding worker history totals', async () => {
+    const base = Date.now() - 10 * 60_000;
+    for (let i = 0; i < 3; i++) {
+      await TimeEntry.create({ workerId: ids.w1, jobId: ids.jobA, workTypeId: ids.type,
+        zoneId: new mongoose.Types.ObjectId(), startedAt: new Date(base + i * 20_000),
+        endedAt: new Date(base + (i + 1) * 20_000), hourlyRateCentsSnapshot: 3000 });
+    }
+    const res = await worker.get('/api/worker/history');
+    expect(res.status).toBe(200);
+    expect(res.body.days[0].entries).toHaveLength(3);
+    expect(res.body.days[0].totalMinutes).toBe(1);
+    expect(res.body.period.minutes).toBe(1);
+  });
+});

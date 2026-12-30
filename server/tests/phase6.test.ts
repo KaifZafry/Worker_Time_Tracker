@@ -79,15 +79,19 @@ beforeEach(async () => {
 const clockIn = (a = worker) => a.post('/api/worker/clock/in').send({ jobId: ids.job, workTypeId: ids.type });
 
 describe('very short entries (< 15 min)', () => {
-  it('blocks clock-out before 15 minutes with SHORT_ENTRY details, and the session stays open', async () => {
+  it.each([1, 7, 13, 37])('saves a %i-minute session without a minimum', async (minutes) => {
     await clockIn();
+    const start = ago(minutes);
+    await TimeEntry.updateOne({ workerId: ids.w1 }, { startedAt: start });
+    const status = (await worker.get('/api/worker/clock')).body;
+    expect(status.active.minimumMinutes).toBe(0);
     const res = await worker.post('/api/worker/clock/out');
-    expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe('SHORT_ENTRY');
-    expect(res.body.error.details).toMatchObject({ minimumMinutes: 15, minutesWorked: 0 });
-    expect(await TimeEntry.countDocuments({ workerId: ids.w1, endedAt: null })).toBe(1);
-    const status = (await worker.get('/api/worker/clock')).body.active;
-    expect(new Date(status.canClockOutAt).getTime() - new Date(status.startedAt).getTime()).toBe(15 * 60_000);
+    expect(res.status).toBe(200);
+    const entry = (await TimeEntry.findOne({ workerId: ids.w1 }))!;
+    expect(entry.startedAt.getTime()).toBe(start.getTime());
+    expect(entry.endedAt!.getTime() - start.getTime()).toBeGreaterThanOrEqual(minutes * 60_000);
+    expect(entry.endedAt!.getTime() - start.getTime()).toBeLessThan((minutes + 1) * 60_000);
+    expect(entry.voidedAt).toBeNull();
   });
 
   it('allows clock-out once 15 minutes have passed', async () => {

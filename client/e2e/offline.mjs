@@ -79,7 +79,7 @@ try {
   await upgradePage.getByPlaceholder('Email').fill('browser-other@example.test');
   await upgradePage.getByPlaceholder('Password').fill('password-123');
   await upgradePage.getByRole('button', { name: /sign in/i }).click();
-  await upgradePage.getByText(/Needs review.*1 pending events/).waitFor({ timeout: 30000 });
+  await upgradePage.getByText(/Needs Review.*1 pending events/).waitFor({ timeout: 30000 });
   const upgrade = await upgradePage.evaluate(async () => {
     const db = await new Promise((resolve, reject) => { const req = indexedDB.open('wsn-offline-attendance'); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
     const result = { version: db.version, hasBackup: db.objectStoreNames.contains('legacyBackup'), hasArchive: db.objectStoreNames.contains('acknowledgedEvents') }; db.close(); return result;
@@ -101,10 +101,10 @@ try {
     await page.getByRole('region', { name: `Worker, ${label}` }).getByRole('button', { name: 'Clock In' }).click();
     await page.getByRole('button', { name: /Browser test job/ }).click();
     await page.getByRole('button', { name: 'Browser test work' }).click();
-    await page.getByText('Working', { exact: true }).waitFor();
+    await page.getByText('Clocked In', { exact: true }).waitFor();
   }
   async function stop(label) {
-    await page.getByRole('region', { name: `Worker, ${label}` }).getByRole('button', { name: 'Clock Out' }).click();
+    await page.getByRole('button', { name: 'Clock Out' }).click();
     await page.getByRole('alertdialog', { name: 'Confirm clock out' }).getByRole('button', { name: 'Clock Out' }).click();
     await page.getByText('Ready to start?').waitFor();
   }
@@ -126,7 +126,7 @@ try {
   await context.unroute('**/api/worker/clock/sync');
   await page.getByText(/1 pending events/).waitFor();
   await page.reload();
-  await page.getByRole('region', { name: 'Worker, Carpenter' }).getByRole('button', { name: 'Clock Out' }).waitFor();
+  await page.getByRole('button', { name: 'Clock Out' }).waitFor();
   // Closing a persistent context terminates its browser process. Relaunch the
   // same profile and reopen the worker route with the network still disabled.
   await context.close();
@@ -138,7 +138,7 @@ try {
   await page.goto(`${base}/worker`, { waitUntil: 'domcontentloaded' });
   await page.clock.install({ time: new Date(time(8)) });
   await page.clock.setFixedTime(new Date(time(8)));
-  await page.getByRole('region', { name: 'Worker, Carpenter' }).getByRole('button', { name: 'Clock Out' }).waitFor();
+  await page.getByRole('button', { name: 'Clock Out' }).waitFor();
   await page.getByText(/1 pending events/).waitFor();
   await page.clock.setFixedTime(new Date(time(12)));
   await stop('Carpenter');
@@ -183,7 +183,7 @@ try {
   }, { times: 1 });
   await page.getByRole('button', { name: /sign in/i }).click();
   await Promise.race([responseDropped, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('Sync request did not reach server')), 30000); timer.unref(); })]);
-  await page.getByText(/Online.*Synchronized.*0 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Online.*All Attendance Synced.*0 pending events/).waitFor({ timeout: 30000 });
   assert.equal(droppedResponse, true, 'the retry must follow an accepted but lost response');
   const archived = await page.evaluate(async accountId => {
     const db = await new Promise((resolve, reject) => { const req = indexedDB.open('wsn-offline-attendance', 3); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
@@ -193,9 +193,11 @@ try {
   await page.getByRole('link', { name: 'History' }).click();
   try { await page.getByRole('heading', { name: 'Device acknowledgment history' }).waitFor(); }
   catch (error) { console.error('History view at failure:', page.url(), await page.locator('body').innerText()); throw error; }
+  await page.getByRole('button', { name: 'Device acknowledgment history' }).click();
   assert.equal(await page.getByText(/Confirmed time entry:/).count(), 4);
   await page.reload();
   await page.getByRole('heading', { name: 'Device acknowledgment history' }).waitFor();
+  await page.getByRole('button', { name: 'Device acknowledgment history' }).click();
   assert.equal(await page.getByText(/Confirmed time entry:/).count(), 4);
   const entries = await TimeEntry.find({ workerId: worker._id }).sort({ startedAt: 1 }).lean();
   assert.equal(entries.length, 2);
@@ -240,7 +242,7 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await page.getByText(/Sign in again to synchronize.*2 pending events/).waitFor({ timeout: 30000 });
   await page.reload();
-  await page.getByText(/Online.*Synchronized.*0 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Online.*All Attendance Synced.*0 pending events/).waitFor({ timeout: 30000 });
   assert.equal(await TimeEntry.countDocuments({ workerId: worker._id }), 3);
 
   // A session created by the original online endpoint can be closed offline.
@@ -248,13 +250,13 @@ try {
   assert.equal(onlineIn.status(), 201);
   const onlineEntryId = (await onlineIn.json()).active.id;
   await page.reload();
-  await page.getByRole('region', { name: 'Worker, Machine Operator' }).getByRole('button', { name: 'Clock Out' }).waitFor();
+  await page.getByRole('button', { name: 'Clock Out' }).waitFor();
   await context.setOffline(true);
   await page.clock.setFixedTime(new Date(Date.now() + 2000));
   await stop('Machine Operator');
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await page.getByText(/Online.*Synchronized.*0 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Online.*All Attendance Synced.*0 pending events/).waitFor({ timeout: 30000 });
   assert.ok((await TimeEntry.findById(onlineEntryId)).endedAt);
 
   // Two separately initialized devices record overlapping work. The second
@@ -274,16 +276,16 @@ try {
   await pageB.getByRole('region', { name: 'Worker, Machine Operator' }).getByRole('button', { name: 'Clock In' }).click();
   await pageB.getByRole('button', { name: /Browser test job/ }).click();
   await pageB.getByRole('button', { name: 'Browser test work' }).click();
-  await pageB.getByText('Working', { exact: true }).waitFor();
+  await pageB.getByText('Clocked In', { exact: true }).waitFor();
   await page.clock.setFixedTime(conflictEnd); await stop('Carpenter');
   await pageB.clock.setFixedTime(conflictEnd);
-  await pageB.getByRole('region', { name: 'Worker, Machine Operator' }).getByRole('button', { name: 'Clock Out' }).click();
+  await pageB.getByRole('button', { name: 'Clock Out' }).click();
   await pageB.getByRole('alertdialog', { name: 'Confirm clock out' }).getByRole('button', { name: 'Clock Out' }).click();
   await pageB.getByText('Ready to start?').waitFor();
   await context.setOffline(false); await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await page.getByText(/Online.*Synchronized.*0 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Online.*All Attendance Synced.*0 pending events/).waitFor({ timeout: 30000 });
   await deviceB.setOffline(false); await pageB.evaluate(() => window.dispatchEvent(new Event('online')));
-  await pageB.getByText(/Needs review.*2 pending events/).waitFor({ timeout: 30000 });
+  await pageB.getByText(/Needs Review.*2 pending events/).waitFor({ timeout: 30000 });
   await deviceB.setOffline(true);
   assert.equal(await TimeEntry.countDocuments({ workerId: worker._id }), 5);
   const reviewContext = await browser.newContext();
@@ -349,13 +351,13 @@ try {
   await trade.getByRole('button', { name: 'Clock In' }).click();
   await workerPage.getByRole('button', { name: /Browser test job/ }).click();
   await workerPage.getByRole('button', { name: 'Browser test work' }).click();
-  await workerPage.getByText('Working', { exact: true }).waitFor();
+  await workerPage.getByText('Clocked In', { exact: true }).waitFor();
   await workerPage.clock.setFixedTime(new Date(time(11)));
-  await trade.getByRole('button', { name: 'Clock Out' }).click();
+  await workerPage.getByRole('button', { name: 'Clock Out' }).click();
   await workerPage.getByRole('alertdialog', { name: 'Confirm clock out' }).getByRole('button', { name: 'Clock Out' }).click();
   await workerPage.getByText('Ready to start?').waitFor();
   await correctionContext.setOffline(false); await workerPage.evaluate(() => window.dispatchEvent(new Event('online')));
-  await workerPage.getByText(/Needs review.*2 pending events/).waitFor({ timeout: 30000 });
+  await workerPage.getByText(/Needs Review.*2 pending events/).waitFor({ timeout: 30000 });
   const correctionAdmin = await browser.newContext();
   const correctionAdminPage = await correctionAdmin.newPage();
   await correctionAdminPage.goto(base, { waitUntil: 'domcontentloaded' });
@@ -452,9 +454,9 @@ try {
     });
     db.close(); window.dispatchEvent(new Event('wsn-attendance-saved'));
   }, { accountId: worker.id, identityId: a.id, jobId: job.id, workTypeId: workType.id, start: new Date(Date.now() + 120_000).toISOString(), end: new Date(Date.now() + 121_000).toISOString() });
-  await page.getByText(/Needs review.*2 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Needs Review.*2 pending events/).waitFor({ timeout: 30000 });
   await page.getByRole('button', { name: 'Recover compatible legacy records' }).click();
-  try { await page.getByText(/Online.*Synchronized.*0 pending events/).waitFor({ timeout: 30000 }); }
+  try { await page.getByText(/Online.*All Attendance Synced.*0 pending events/).waitFor({ timeout: 30000 }); }
   catch (error) { console.error('Recovery status:', await page.getByRole('status').innerText()); throw error; }
   assert.equal(await TimeEntry.countDocuments({ workerId: worker._id }), 6);
   const backupCount = await page.evaluate(async (accountId) => {
@@ -474,9 +476,9 @@ try {
     db.close();
     window.dispatchEvent(new Event('wsn-attendance-saved'));
   }, worker.id);
-  await page.getByText(/Needs review.*1 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Needs Review.*1 pending events/).waitFor({ timeout: 30000 });
   await page.reload();
-  await page.getByText(/Needs review.*1 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Needs Review.*1 pending events/).waitFor({ timeout: 30000 });
   assert.equal(await TimeEntry.countDocuments({ workerId: worker._id }), 6);
   await page.getByRole('button', { name: 'Recover compatible legacy records' }).click();
   await page.getByRole('alert').filter({ hasText: 'Only complete, closed legacy sessions' }).waitFor();
@@ -516,12 +518,12 @@ try {
   await page.getByPlaceholder('Email').fill('browser-other@example.test');
   await page.getByPlaceholder('Password').fill('password-123');
   await page.getByRole('button', { name: /sign in/i }).click();
-  await page.getByText(/Online.*Synchronized.*0 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Online.*All Attendance Synced.*0 pending events/).waitFor({ timeout: 30000 });
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByPlaceholder('Email').fill('browser-worker@example.test');
   await page.getByPlaceholder('Password').fill('password-123');
   await page.getByRole('button', { name: /sign in/i }).click();
-  await page.getByText(/Needs review.*1 pending events/).waitFor({ timeout: 30000 });
+  await page.getByText(/Needs Review.*1 pending events/).waitFor({ timeout: 30000 });
   console.log('Offline browser flow passed, including admin correction, reversal, replacement, lost-response retry, authentication expiry and legacy queue retention.');
 } finally {
   await context?.close().catch(() => {});

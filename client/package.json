@@ -10,7 +10,7 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "node e2e/offline.mjs && node e2e/offline-short.mjs"
+    "test:e2e": "node e2e/offline.mjs && node e2e/offline-short.mjs && node e2e/workday.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.16",

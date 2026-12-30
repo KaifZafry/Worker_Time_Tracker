@@ -1,3 +1,4 @@
+import type { Types } from 'mongoose';
 import { env } from '../config/env.js';
 import { AlertDismissal } from '../models/AlertDismissal.js';
 import { Incident } from '../models/Incident.js';
@@ -8,6 +9,7 @@ import { WorkType } from '../models/WorkType.js';
 import { WorkerIdentity } from '../models/WorkerIdentity.js';
 import { AppError } from '../utils/AppError.js';
 import { dayStartOf, localDate, shiftDate, startOfLocalWeek } from '../utils/time.js';
+import { workdayStart, workdayStartedIn } from '../utils/workday.js';
 import { getOrgTimezone } from './org.service.js';
 import { emitToAdmins } from './realtime.service.js';
 
@@ -21,13 +23,20 @@ export type DismissibleKind = (typeof DISMISSIBLE_KINDS)[number];
 
 /** Minutes worked; a still-running entry counts up to `now` (the dashboard is a live view). */
 const minutesOf = (e: { startedAt: Date; endedAt?: Date | null }, now: Date) =>
-  Math.max(0, Math.round(((e.endedAt ?? now).getTime() - e.startedAt.getTime()) / 60_000));
+  Math.max(0, ((e.endedAt ?? now).getTime() - e.startedAt.getTime()) / 60_000);
+
+/** Entries that ended because the worker moved to another task, not because they clocked out. */
+async function switchedFrom(ids: Types.ObjectId[]) {
+  const next = await TimeEntry.find({ transitionFromId: { $in: ids }, voidedAt: null }, 'transitionFromId').lean();
+  return new Set(next.map((e) => String(e.transitionFromId)));
+}
 
 async function shortEntryAlerts(now: Date, tz: string) {
   if (env.SHORT_ENTRY_MINUTES === 0) return [];
   const since = dayStartOf(shiftDate(localDate(now, tz), -(ALERT_WINDOW_DAYS - 1)), tz);
   const short = await TimeEntry.find({
     voidedAt: null,
+    workdayId: null, // short tasks inside a switched workday are normal
     startedAt: { $gte: since },
     endedAt: { $type: 'date' },
     $expr: { $lt: [{ $subtract: ['$endedAt', '$startedAt'] }, env.SHORT_ENTRY_MINUTES * 60_000] },
@@ -37,7 +46,8 @@ async function shortEntryAlerts(now: Date, tz: string) {
   const dismissed = new Set(
     (await AlertDismissal.find({ kind: 'short-entry', refId: { $in: short.map((e) => e._id) } }, 'refId').lean()).map((d) => d.refId.toString()),
   );
-  const open = short.filter((e) => !dismissed.has(e._id.toString()));
+  const switched = await switchedFrom(short.map((e) => e._id));
+  const open = short.filter((e) => !dismissed.has(e._id.toString()) && !switched.has(e._id.toString()));
   const users = await User.find({ _id: { $in: open.map((e) => e.workerId) } }, 'name').lean();
   const names = new Map(users.map((u) => [u._id.toString(), u.name]));
   return open.map((e) => ({
@@ -56,18 +66,20 @@ async function activityAlerts(now: Date, dayStart: Date) {
   const entries = await TimeEntry.find({
     $or: [{ startedAt: { $gte: dayStart } }, { endedAt: { $gte: dayStart } }, { endedAt: null, voidedAt: null }],
   }).lean();
+  const switched = await switchedFrom(entries.map((e) => e._id));
   const shortMs = env.SHORT_ENTRY_MINUTES * 60_000;
   type Candidate = { kind: DismissibleKind | 'long-running'; e: (typeof entries)[number]; at: Date; verb: string };
   const candidates = entries.flatMap((e): Candidate[] => {
     if (e.voidedAt) return e.voidedAt >= dayStart ? [{ kind: 'discarded' as const, e, at: e.voidedAt, verb: 'discarded a short session' }] : [];
     if (!e.endedAt) {
       const out: Candidate[] = [];
-      if (e.startedAt >= dayStart) out.push({ kind: 'clock-in' as const, e, at: e.startedAt, verb: 'clocked in' });
-      if (now.getTime() - e.startedAt.getTime() >= LONG_SESSION_HOURS * 3_600_000) out.push({ kind: 'long-running' as const, e, at: e.startedAt, verb: 'still clocked in' });
+      if (e.startedAt >= dayStart) out.push({ kind: 'clock-in' as const, e, at: e.startedAt, verb: e.workdayId ? 'switched task' : 'clocked in' });
+      if (now.getTime() - workdayStart(e).getTime() >= LONG_SESSION_HOURS * 3_600_000) out.push({ kind: 'long-running' as const, e, at: e.startedAt, verb: 'still clocked in' });
       return out;
     }
+    if (switched.has(e._id.toString())) return [];
     // Sessions under the minimum already show as "Very short entry".
-    if (e.endedAt >= dayStart && e.endedAt.getTime() - e.startedAt.getTime() >= shortMs) return [{ kind: 'clock-out' as const, e, at: e.endedAt, verb: 'clocked out' }];
+    if (e.endedAt >= dayStart && (e.workdayId || e.endedAt.getTime() - e.startedAt.getTime() >= shortMs)) return [{ kind: 'clock-out' as const, e, at: e.endedAt, verb: 'clocked out' }];
     return [];
   });
   if (candidates.length === 0) return [];
@@ -86,7 +98,8 @@ async function activityAlerts(now: Date, dayStart: Date) {
     .map((c) => {
       const who = uName.get(c.e.workerId.toString()) ?? 'Unknown';
       const job = jName.get(c.e.jobId.toString());
-      const length = c.kind === 'clock-out' ? ` (${(minutesOf(c.e, now) / 60).toFixed(1)}h)` : c.kind === 'long-running' ? ` for ${(minutesOf(c.e, now) / 60).toFixed(1)}h` : '';
+      const hours = (minutesOf({ startedAt: workdayStart(c.e), endedAt: c.e.endedAt }, now) / 60).toFixed(1);
+      const length = c.kind === 'clock-out' ? ` (${hours}h)` : c.kind === 'long-running' ? ` for ${hours}h` : '';
       return {
         kind: c.kind,
         refId: c.e._id.toString(),
@@ -120,8 +133,8 @@ export async function getDashboard() {
   const weekStart = startOfLocalWeek(now, tz);
 
   // Week query also covers today (the week always includes today).
-  const weekEntries = await TimeEntry.find({ voidedAt: null, startedAt: { $gte: weekStart } }).sort({ startedAt: -1 }).lean();
-  const todayEntries = weekEntries.filter((e) => e.startedAt >= dayStart);
+  const weekEntries = await TimeEntry.find({ voidedAt: null, ...workdayStartedIn({ $gte: weekStart }) }).sort({ startedAt: -1 }).lean();
+  const todayEntries = weekEntries.filter((e) => workdayStart(e) >= dayStart);
   const open = await TimeEntry.find({ voidedAt: null, endedAt: null }).sort({ startedAt: 1 }).lean();
 
   const ids = <T,>(rows: { workerId: unknown; jobId: unknown; workTypeId: unknown }[], k: 'workerId' | 'jobId' | 'workTypeId') =>
@@ -153,11 +166,12 @@ export async function getDashboard() {
       workType: tName.get(e.workTypeId.toString()) ?? '',
       startedAt: e.startedAt.toISOString(),
       endedAt: e.endedAt ? e.endedAt.toISOString() : null,
-      minutes,
+      minutes: Math.round(minutes),
     });
     byWorker.set(wid, row);
   }
 
+  const sum = (rows: typeof weekEntries) => rows.reduce((s, e) => s + minutesOf(e, now), 0);
   return {
     timezone: tz,
     serverNow: now.toISOString(),
@@ -165,8 +179,10 @@ export async function getDashboard() {
     stats: {
       activeNow: open.length,
       workersToday: byWorker.size,
-      hoursToday: Math.round((todayEntries.reduce((s, e) => s + minutesOf(e, now), 0) / 60) * 10) / 10,
-      hoursWeek: Math.round((weekEntries.reduce((s, e) => s + minutesOf(e, now), 0) / 60) * 10) / 10,
+      hoursToday: Math.round((sum(todayEntries) / 60) * 10) / 10,
+      hoursWeek: Math.round((sum(weekEntries) / 60) * 10) / 10,
+      minutesToday: Math.round(sum(todayEntries)),
+      minutesWeek: Math.round(sum(weekEntries)),
     },
     attention: attention.flat().sort((a, b) => b.at.localeCompare(a.at)),
     currentlyWorking: open.map((e) => ({
@@ -176,10 +192,11 @@ export async function getDashboard() {
       identity: e.identityId ? identityName.get(e.identityId.toString()) ?? '' : '',
       job: jName.get(e.jobId.toString()) ?? '',
       workType: tName.get(e.workTypeId.toString()) ?? '',
-      startedAt: e.startedAt.toISOString(),
+      startedAt: workdayStart(e).toISOString(), // clocked in since; switching tasks never resets it
+      taskStartedAt: e.startedAt.toISOString(),
     })),
     // Active workers first, then A–Z.
-    activity: [...byWorker.values()].sort((a, b) => Number(b.isActive) - Number(a.isActive) || a.name.localeCompare(b.name)),
+    activity: [...byWorker.values()].map(row => ({ ...row, totalMinutes: Math.round(row.totalMinutes) })).sort((a, b) => Number(b.isActive) - Number(a.isActive) || a.name.localeCompare(b.name)),
     entryCountToday: todayEntries.length,
   };
 }

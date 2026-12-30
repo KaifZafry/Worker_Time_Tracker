@@ -7,8 +7,24 @@ body { @apply bg-page text-slate-800 antialiased; font-feature-settings: 'cv11',
 html.dark body { @apply bg-slate-950 text-slate-100; }
 
 /* One consistent, visible keyboard focus ring across the app. */
-:focus-visible { outline: 2px solid #6662D9; outline-offset: 2px; border-radius: 6px; }
+:focus-visible { outline: 2px solid #6662D9; outline-offset: 2px; }
 html.dark :focus-visible { outline-color: #ABA6F2; }
+
+/* Worker app: one dark surface to the edges of the screen, in either admin theme. */
+body:has(.worker-app) { background: #050816; }
+.worker-app { color-scheme: dark; @apply bg-worker-bg text-worker-ink; }
+.worker-app :focus-visible { outline-color: #10cbb6; }
+@layer components {
+  .w-card { @apply rounded-2xl border border-white/[0.08] bg-[#0c1428]; box-shadow: inset 0 1px 0 rgba(255,255,255,0.04), 0 16px 32px -20px rgba(0,0,0,0.8); }
+  .w-btn { @apply flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-xl px-5 text-[15px] font-semibold transition-[background-color,border-color,transform,opacity] duration-150 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100; }
+  .w-btn-light { @apply w-btn bg-white text-[#0b1226] hover:bg-[#e4eaf9]; }
+  .w-btn-stop { @apply w-btn bg-worker-stop text-white hover:bg-[#cf2c44]; }
+  .w-btn-quiet { @apply w-btn border border-white/[0.12] text-worker-soft hover:border-white/25 hover:text-white; }
+  .w-field { @apply mt-1.5 min-h-[52px] w-full rounded-xl border border-white/[0.12] bg-[#070d1c] px-3.5 py-3 text-base text-white placeholder:text-worker-muted hover:border-white/20 focus:border-worker-teal focus:outline-none; }
+  .w-label { @apply block text-[13px] font-medium text-worker-soft; }
+  .w-title { @apply text-[26px] font-semibold leading-tight tracking-[-0.02em] text-worker-ink; }
+  .w-link { @apply inline-flex min-h-11 items-center gap-2 text-sm text-worker-muted underline-offset-4 transition-colors hover:text-white hover:underline; }
+}
 
 @keyframes shimmer { 100% { transform: translateX(100%); } }
 .skeleton { position: relative; overflow: hidden; @apply rounded-lg bg-slate-200/70 dark:bg-white/10; }

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { Badge, cardHoverCls, EmptyState, ErrorText, inputCls, Loading, Modal, PageHeader, primaryBtn, secondaryBtn } from '../../components/ui';
 import { useZones } from '../../lib/adminApi';
+import { formatMinutes } from '../../lib/format';
 import {
   useCreateJob, useJobs, useSetJobStatus, useUpdateJob, type Job, type JobInput, type JobStatusFilter,
 } from '../../lib/jobsApi';
@@ -106,7 +107,7 @@ function JobCard({ job, onClick }: { job: Job; onClick: () => void }) {
         <Badge tone={done ? 'neutral' : 'success'}>{done ? 'Completed' : 'Active'}</Badge>
       </div>
       <div className="mt-4 grid grid-cols-4 gap-2 border-t border-slate-100 pt-3 dark:border-white/5">
-        <Stat value={`${job.stats.labourHours.toFixed(1)}h`} label="Labour" />
+        <Stat value={formatMinutes(job.stats.labourMinutes)} label="Labour" />
         <Stat value={`${job.stats.travelHours.toFixed(1)}h`} label="Travel" />
         <Stat value={String(job.stats.loads)} label="Loads" />
         <Stat value={String(job.stats.workers)} label="Workers" />

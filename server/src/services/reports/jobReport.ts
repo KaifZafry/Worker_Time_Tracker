@@ -11,7 +11,7 @@ export async function buildJobReport(f: { jobId: string; from?: string; to?: str
   const job = await Job.findById(f.jobId, 'name').lean();
   if (!job) throw AppError.notFound('Job not found');
   const { entries, range } = await queryTimesheet({ jobId: f.jobId, from: f.from, to: f.to, limit: 50_000 });
-  const done = entries.filter((e) => e.minutes != null).sort((a, b) => a.startedLocal.localeCompare(b.startedLocal));
+  const done = entries.filter((e) => e.minutes != null).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 
   const rows: Row[] = [
     { kind: 'title', cells: [job.name, null, null, null, null, { v: `${longDate(range.from)} — ${longDate(range.to)}`, muted: true, align: 'right' }] },
@@ -25,7 +25,7 @@ export async function buildJobReport(f: { jobId: string; from?: string; to?: str
         e.worker.name,
         e.startedLocal.slice(11),
         e.endedLocal!.slice(11),
-        { v: hours(e.minutes!), fmt: 'hours' },
+        { v: hours(e.durationMs! / 60_000), fmt: 'hours' },
         e.travelMinutes > 0 ? { v: hours(e.travelMinutes), fmt: 'hours' } : null,
       ],
     });
@@ -34,7 +34,7 @@ export async function buildJobReport(f: { jobId: string; from?: string; to?: str
   const perWorker = new Map<string, { minutes: number; travel: number }>();
   for (const e of done) {
     const t = perWorker.get(e.worker.name) ?? { minutes: 0, travel: 0 };
-    t.minutes += e.minutes!;
+    t.minutes += e.durationMs! / 60_000;
     t.travel += e.travelMinutes;
     perWorker.set(e.worker.name, t);
   }
@@ -42,7 +42,7 @@ export async function buildJobReport(f: { jobId: string; from?: string; to?: str
   for (const [name, t] of [...perWorker].sort((a, b) => a[0].localeCompare(b[0]))) {
     rows.push({ kind: 'band', cells: [null, name, null, null, { v: hours(t.minutes), fmt: 'hours' }, t.travel > 0 ? { v: hours(t.travel), fmt: 'hours' } : null] });
   }
-  const totalMin = done.reduce((s, e) => s + e.minutes!, 0);
+  const totalMin = done.reduce((s, e) => s + e.durationMs! / 60_000, 0);
   const totalTravel = done.reduce((s, e) => s + e.travelMinutes, 0);
   rows.push({ cells: [] }, { kind: 'total', cells: ['TOTAL', null, null, null, { v: hours(totalMin), fmt: 'hours' }, { v: hours(totalTravel), fmt: 'hours' }] });
 

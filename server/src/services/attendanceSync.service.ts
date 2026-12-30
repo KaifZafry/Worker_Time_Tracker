@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Types } from 'mongoose';
 import { AttendanceEvent } from '../models/AttendanceEvent.js';
 import { OfflineReview } from '../models/OfflineReview.js';
 import { PendingAttendanceIn } from '../models/PendingAttendanceIn.js';
@@ -16,14 +17,41 @@ import { getOrgTimezone } from './org.service.js';
 import { rateAt } from './identityRate.service.js';
 import { withAttendanceTransaction } from './attendanceTransaction.service.js';
 import { assertNoAttendanceOverlap } from './attendanceOverlap.service.js';
-import { travelBetween } from './clock.service.js';
+import { applyTransition, findOpenSegment, isDeviceTracked, travelBetween } from './clock.service.js';
+import { getPayrollLock, isPayrollLocked } from './payrollLock.service.js';
 import { emitToAdmins, emitToUser } from './realtime.service.js';
 
-export type SyncEvent = { eventId: string; deviceId: string; sessionId: string; serverEntryId?: string; sequence: number; action: 'in' | 'out' | 'discard'; identityId: string; jobId: string; workTypeId: string; isTailgate: boolean; recordedAt: string };
-export const hash = (e: SyncEvent) => createHash('sha256').update(JSON.stringify([e.deviceId, e.sessionId, e.sequence, e.action, e.identityId, e.jobId, e.workTypeId, e.isTailgate, e.recordedAt, ...(e.serverEntryId ? [e.serverEntryId] : [])])).digest('hex');
+export type SyncEvent = { eventId: string; deviceId: string; sessionId: string; serverEntryId?: string; sequence: number; action: 'in' | 'switch' | 'out' | 'discard'; identityId: string;
+  /** For 'switch', the NEW task; otherwise the task being started or finished. */
+  jobId: string; workTypeId: string; isTailgate: boolean; recordedAt: string;
+  /** 'switch' only: the event that started the task being left (or serverEntryId for a server-started task). */
+  predecessorId?: string };
+export const hash = (e: SyncEvent) => createHash('sha256').update(JSON.stringify([e.deviceId, e.sessionId, e.sequence, e.action, e.identityId, e.jobId, e.workTypeId, e.isTailgate, e.recordedAt, ...(e.serverEntryId ? [e.serverEntryId] : []), ...(e.predecessorId ? ['after', e.predecessorId] : [])])).digest('hex');
 const legacyHash = (e: SyncEvent) => createHash('sha256').update(JSON.stringify([e.action, e.identityId, e.jobId, e.workTypeId, e.isTailgate, e.recordedAt])).digest('hex');
 
-async function apply(user: UserDoc, e: SyncEvent, end?: SyncEvent) {
+const flagsFor = (instant: Date, receivedAt: Date) => [
+  ...(receivedAt.getTime() - instant.getTime() > 7 * 86400_000 ? ['delayed_sync'] : []),
+  ...(instant.getTime() - receivedAt.getTime() > 60_000 ? ['future_clock_skew'] : []),
+];
+
+/** Late attendance is never dropped, but finalized payroll must not change without an admin noticing. */
+async function lockFlag(segment: { startedAt: Date; workdayStartedAt?: Date | null }) {
+  return isPayrollLocked(segment, await getPayrollLock(), await getOrgTimezone()) ? ['finalized_payroll_period'] : [];
+}
+
+async function record(user: UserDoc, e: SyncEvent, entryId: Types.ObjectId, receivedAt: Date, flags: string[]) {
+  const recordedAt = new Date(e.recordedAt);
+  await AttendanceEvent.create({ accountId: user._id, eventId: e.eventId, deviceId: e.deviceId, sessionId: e.sessionId, sequence: e.sequence, payloadHash: hash(e), action: e.action, recordedAt, receivedAt, entryId, flags });
+  if (flags.length) await OfflineReview.create({ accountId: user._id, eventId: e.eventId, kind: 'flag', identityId: e.identityId, jobId: e.jobId, workTypeId: e.workTypeId, action: e.action, recordedAt, receivedAt, entryId, reason: flags.join(', ') });
+  return { eventId: e.eventId, entryId: entryId.toString(), duplicate: false, flags };
+}
+
+/**
+ * Apply one event, or a complete workday (clock-in, any switches, clock-out) when `rest` holds the events
+ * after the clock-in. A complete workday commits as one unit, so it can be inserted between later entries.
+ */
+async function apply(user: UserDoc, e: SyncEvent, rest: SyncEvent[] = []) {
+  const end = rest.at(-1);
   return withAttendanceTransaction(user._id, async () => {
     const currentUser = await User.findById(user._id).orFail();
     if (!currentUser.isActive || currentUser.tokenVersion !== user.tokenVersion) throw AppError.unauthorized('Session expired');
@@ -31,7 +59,7 @@ async function apply(user: UserDoc, e: SyncEvent, end?: SyncEvent) {
     const payloadHash = hash(e);
     if (previousEvent) {
       const assigned = await WorkerIdentity.exists({ _id: e.identityId, accountId: user._id });
-      if (previousEvent.outcome !== 'closed' && !assigned && !(e.action !== 'in' && e.serverEntryId && e.identityId === user.id)) throw AppError.conflict('Identity no longer belongs to this account');
+      if (previousEvent.outcome !== 'closed' && !assigned && !(e.action !== 'in' && e.identityId === user.id)) throw AppError.conflict('Identity no longer belongs to this account');
       if (previousEvent.payloadHash !== payloadHash) {
         // Adopt an acknowledgement from the experimental protocol only when
         // the original payload matches and the new stream is causally sound.
@@ -65,14 +93,12 @@ async function apply(user: UserDoc, e: SyncEvent, end?: SyncEvent) {
     const receivedAt = new Date();
     if (last && instant < last.recordedAt) throw AppError.conflict('Device time moved backwards since the preceding event');
     if (instant.getTime() > receivedAt.getTime() + 5 * 60_000) throw AppError.conflict('Recorded time is in the future; check the device clock');
-    const flags = [
-      ...(receivedAt.getTime() - instant.getTime() > 7 * 86400_000 ? ['delayed_sync'] : []),
-      ...(instant.getTime() - receivedAt.getTime() > 60_000 ? ['future_clock_skew'] : []),
-    ];
+    const flags = flagsFor(instant, receivedAt);
     // Virtual legacy identities have no effective-dated history and cannot safely be priced offline.
     const identity = await WorkerIdentity.findOne({ _id: e.identityId, accountId: user._id });
-    const virtualOnlineOut = e.action !== 'in' && !!e.serverEntryId && e.identityId === user.id;
-    if (!identity && !virtualOnlineOut) throw AppError.conflict('Identity or its verified rate history is unavailable');
+    // They can only continue a session the server itself started; the open entry is matched below.
+    const continuesVirtual = e.action !== 'in' && e.identityId === user.id;
+    if (!identity && !continuesVirtual) throw AppError.conflict('Identity or its verified rate history is unavailable');
     const job = await Job.findById(e.jobId);
     const workType = await WorkType.findById(e.workTypeId);
     if (!job || !workType) throw AppError.conflict('Job or work type is no longer available');
@@ -85,24 +111,55 @@ async function apply(user: UserDoc, e: SyncEvent, end?: SyncEvent) {
       if (rate === undefined) throw AppError.conflict('No verified rate exists for the recorded time');
       if (rate === null) flags.push('unpriced_rate');
       const endInstant = end ? new Date(end.recordedAt) : null;
-      if (end && (!matchesPair(e, end) || endInstant! <= instant || endInstant!.getTime() > receivedAt.getTime() + 5 * 60_000 || (end.action === 'discard' ? endInstant!.getTime() - instant.getTime() >= env.SHORT_ENTRY_MINUTES * 60_000 : endInstant!.getTime() - instant.getTime() < env.SHORT_ENTRY_MINUTES * 60_000))) throw AppError.conflict('Invalid matching clock-out');
-      if (end && await AttendanceEvent.exists({ accountId: user._id, eventId: end.eventId })) throw AppError.conflict('Clock-out event ID was already used');
+      if (end && (!isCompleteWorkday([e, ...rest]) || rest.some((v, i) => Date.parse(v.recordedAt) <= Date.parse((rest[i - 1] ?? e).recordedAt)) || endInstant!.getTime() > receivedAt.getTime() + 5 * 60_000 || (end.action === 'discard' && endInstant!.getTime() - instant.getTime() >= env.SHORT_ENTRY_MINUTES * 60_000))) throw AppError.conflict('Invalid matching clock-out');
+      if (end && await AttendanceEvent.exists({ accountId: user._id, eventId: { $in: rest.map((v) => v.eventId) } })) throw AppError.conflict('A later event ID in this session was already used');
       await assertNoAttendanceOverlap(user._id, instant, endInstant);
       const dayStart = startOfLocalDay(instant, await getOrgTimezone());
       const previous = await TimeEntry.findOne({ workerId: user._id, voidedAt: null, startedAt: { $gte: dayStart, $lte: instant } }).sort({ startedAt: -1 }).lean();
+      const switches = rest.slice(0, -1);
       entry = await TimeEntry.create({ workerId: user._id, identityId: identity._id, jobId: job._id, workTypeId: workType._id,
-        zoneId: job.zoneId, startedAt: instant, endedAt: endInstant, isTailgate: e.isTailgate, hourlyRateCentsSnapshot: rate,
+        zoneId: job.zoneId, startedAt: instant, endedAt: switches.length ? new Date(switches[0]!.recordedAt) : endInstant, isTailgate: e.isTailgate, hourlyRateCentsSnapshot: rate,
         travelMinutes: previous ? await travelBetween(previous.zoneId, job.zoneId) : 0, ...(end?.action === 'discard' ? { voidedAt: endInstant } : {}) });
+      flags.push(...await lockFlag(entry));
       if (end?.action === 'discard') await TimeEntryAudit.create({ entryId: entry._id, editedBy: user._id, action: 'void', changes: [{ field: 'voided', from: null, to: `Discarded by worker (under ${env.SHORT_ENTRY_MINUTES} minutes)` }] });
+      if (end) {
+        const paired = [];
+        let current = entry;
+        for (const [i, next] of switches.entries()) {
+          const nextJob = await Job.findOne({ _id: next.jobId, status: 'active' });
+          const nextType = await WorkType.findOne({ _id: next.workTypeId, isActive: true });
+          if (!nextJob || !nextType) throw AppError.conflict('Job or work type for a task switch is unavailable');
+          current = await TimeEntry.create({ workerId: user._id, identityId: identity._id, jobId: nextJob._id, workTypeId: nextType._id, zoneId: nextJob.zoneId,
+            startedAt: new Date(next.recordedAt), endedAt: new Date(rest[i + 1]!.recordedAt), isTailgate: next.isTailgate, hourlyRateCentsSnapshot: rate,
+            travelMinutes: await travelBetween(current.zoneId, nextJob.zoneId), workdayId: entry._id, workdayStartedAt: instant, transitionId: next.eventId, transitionFromId: current._id });
+          paired.push({ event: next, entryId: current._id });
+        }
+        paired.push({ event: end, entryId: current._id });
+        const first = await record(user, e, entry._id, receivedAt, flags);
+        const results = [];
+        for (const p of paired) results.push(await record(user, p.event, p.entryId, receivedAt, flagsFor(new Date(p.event.recordedAt), receivedAt)));
+        if (pending) await pending.deleteOne();
+        return { ...first, paired: results };
+      }
     } else {
-      const clockIn = e.serverEntryId ? null : await AttendanceEvent.findOne({ accountId: user._id, deviceId: e.deviceId, sessionId: e.sessionId, action: 'in', entryId: { $ne: null } }).lean();
-      if (e.serverEntryId && await AttendanceEvent.exists({ accountId: user._id, entryId: e.serverEntryId, action: 'in' })) throw AppError.conflict('This offline session must use its original device and session ID');
-      if (!e.serverEntryId && !clockIn) throw AppError.conflict('The matching clock-in has not been accepted for this device');
-      entry = await TimeEntry.findOne({ _id: e.serverEntryId ?? clockIn!.entryId, workerId: user._id, endedAt: null, identityId: identity?._id ?? null, jobId: job._id, workTypeId: workType._id });
+      // The current task is whatever the latest accepted clock-in or switch of this session opened.
+      const opened = e.serverEntryId ? null : await AttendanceEvent.findOne({ accountId: user._id, deviceId: e.deviceId, sessionId: e.sessionId, action: { $in: ['in', 'switch'] }, entryId: { $ne: null } }).sort({ sequence: -1 }).lean();
+      if (e.serverEntryId && await isDeviceTracked(user._id, e.serverEntryId)) throw AppError.conflict('This offline session must use its original device and session ID');
+      if (!e.serverEntryId && !opened) throw AppError.conflict('The matching clock-in has not been accepted for this device');
+      if (e.action === 'switch') {
+        if (opened && opened.eventId !== e.predecessorId) throw AppError.conflict('A preceding task switch from this workday has not been accepted');
+        const open = await findOpenSegment(user._id, e.serverEntryId ?? opened!.entryId!);
+        if (!open || String(open.identityId ?? '') !== String(identity?._id ?? '')) throw AppError.conflict('No matching open session exists for this task switch');
+        if (e.serverEntryId && await AttendanceEvent.exists({ accountId: user._id, sessionId: e.sessionId })) throw AppError.conflict('Session ID was already used');
+        const next = await applyTransition(open, { jobId: e.jobId, workTypeId: e.workTypeId, isTailgate: e.isTailgate, transitionId: e.eventId, at: instant });
+        flags.push(...await lockFlag(next));
+        return { ...await record(user, e, next._id, receivedAt, flags), paired: undefined };
+      }
+      entry = await TimeEntry.findOne({ _id: e.serverEntryId ?? opened!.entryId, workerId: user._id, endedAt: null, identityId: identity?._id ?? null, jobId: job._id, workTypeId: workType._id });
       if (!entry) throw AppError.conflict('No matching open session exists for this clock-out');
       if (entry.isTailgate !== e.isTailgate) throw AppError.conflict('Clock-out details do not match the open session');
       const duration = instant.getTime() - entry.startedAt.getTime();
-      if (duration <= 0 || (e.action === 'discard' ? duration >= env.SHORT_ENTRY_MINUTES * 60_000 : duration < env.SHORT_ENTRY_MINUTES * 60_000)) throw AppError.conflict('Invalid session duration for this action');
+      if (duration <= 0 || (e.action === 'discard' && (entry.workdayId || duration >= env.SHORT_ENTRY_MINUTES * 60_000))) throw AppError.conflict('Invalid session duration for this action');
       await assertNoAttendanceOverlap(user._id, entry.startedAt, instant, entry.id);
       entry.endedAt = instant;
       if (e.action === 'discard') {
@@ -110,23 +167,41 @@ async function apply(user: UserDoc, e: SyncEvent, end?: SyncEvent) {
         await TimeEntryAudit.create({ entryId: entry._id, editedBy: user._id, action: 'void', changes: [{ field: 'voided', from: null, to: `Discarded by worker (under ${env.SHORT_ENTRY_MINUTES} minutes)` }] });
       }
       await entry.save();
+      flags.push(...await lockFlag(entry));
     }
-    await AttendanceEvent.create({ accountId: user._id, eventId: e.eventId, deviceId: e.deviceId, sessionId: e.sessionId, sequence: e.sequence, payloadHash, action: e.action, recordedAt: instant, receivedAt, entryId: entry._id, flags });
-    if (flags.length) await OfflineReview.create({ accountId: user._id, eventId: e.eventId, kind: 'flag', identityId: e.identityId, jobId: e.jobId, workTypeId: e.workTypeId, action: e.action, recordedAt: instant, receivedAt, entryId: entry._id, reason: flags.join(', ') });
-    if (end) {
-      const endInstant = new Date(end.recordedAt);
-      const endFlags = [...(receivedAt.getTime() - endInstant.getTime() > 7 * 86400_000 ? ['delayed_sync'] : []), ...(endInstant.getTime() - receivedAt.getTime() > 60_000 ? ['future_clock_skew'] : [])];
-      await AttendanceEvent.create({ accountId: user._id, eventId: end.eventId, deviceId: end.deviceId, sessionId: end.sessionId, sequence: end.sequence, payloadHash: hash(end), action: end.action, recordedAt: endInstant, receivedAt, entryId: entry._id, flags: endFlags });
-      if (endFlags.length) await OfflineReview.create({ accountId: user._id, eventId: end.eventId, kind: 'flag', identityId: end.identityId, jobId: end.jobId, workTypeId: end.workTypeId, action: end.action, recordedAt: endInstant, receivedAt, entryId: entry._id, reason: endFlags.join(', ') });
-      if (pending) await pending.deleteOne();
-      return { eventId: e.eventId, entryId: entry.id as string, duplicate: false, flags, paired: { eventId: end.eventId, entryId: entry.id as string, duplicate: false, flags: endFlags } };
-    }
-    return { eventId: e.eventId, entryId: entry.id as string, duplicate: false, flags, paired: undefined };
+    return { ...await record(user, e, entry._id, receivedAt, flags), paired: undefined };
   });
 }
 
 export function matchesPair(a: SyncEvent, b: SyncEvent) {
-  return a.action === 'in' && (b.action === 'out' || b.action === 'discard') && !a.serverEntryId && !b.serverEntryId && a.eventId !== b.eventId && a.deviceId === b.deviceId && a.sessionId === b.sessionId && b.sequence === a.sequence + 1 && a.identityId === b.identityId && a.jobId === b.jobId && a.workTypeId === b.workTypeId && a.isTailgate === b.isTailgate;
+  return a.action === 'in' && (b.action === 'out' || b.action === 'discard') && isCompleteWorkday([a, b]);
+}
+
+/** One uninterrupted device session: clock-in, consecutive task switches, then a clock-out of the last task. */
+export function isCompleteWorkday(events: SyncEvent[]) {
+  const [start, ...rest] = events;
+  const end = rest.at(-1);
+  if (!start || !end || start.action !== 'in' || start.serverEntryId || !(end.action === 'out' || (end.action === 'discard' && rest.length === 1))) return false;
+  let task = start;
+  for (const [i, next] of rest.entries()) {
+    const last = i === rest.length - 1;
+    if ((!last && next.action !== 'switch') || next.serverEntryId || next.deviceId !== start.deviceId || next.sessionId !== start.sessionId || next.sequence !== start.sequence + i + 1 || next.identityId !== start.identityId) return false;
+    const sameTask = next.jobId === task.jobId && next.workTypeId === task.workTypeId;
+    if (last ? !sameTask || next.isTailgate !== task.isTailgate : sameTask || next.predecessorId !== task.eventId) return false;
+    if (!last) task = next;
+  }
+  return new Set(events.map((e) => e.eventId)).size === events.length;
+}
+
+/** Leading events that belong to the same session, ending with its clock-out when present. */
+function sessionRun(events: SyncEvent[]) {
+  const run: SyncEvent[] = [];
+  for (const e of events) {
+    if (run.length && (e.sessionId !== run[0]!.sessionId || e.deviceId !== run[0]!.deviceId || e.action === 'in')) break;
+    run.push(e);
+    if (e.action === 'out' || e.action === 'discard') break;
+  }
+  return run;
 }
 
 async function stageHistoricalIn(user: UserDoc, e: SyncEvent) {
@@ -157,32 +232,33 @@ export async function syncAttendance(user: UserDoc, events: SyncEvent[]) {
     const event = events[i]!;
     if (i && Date.parse(event.recordedAt) < Date.parse(events[i - 1]!.recordedAt)) throw AppError.badRequest('Events must be ordered by recorded time');
   }
+  const deferred = (event: SyncEvent) => ({ results, failed: null, deferred: { eventId: event.eventId, message: 'Waiting for the matching clock-out' } });
   for (let i = 0; i < events.length; i++) {
     const event = events[i]!;
+    const run = sessionRun(events.slice(i));
     try {
-      const next = events[i + 1];
-      const staged = event.action !== 'in' ? await PendingAttendanceIn.findOne({ accountId: user._id, deviceId: event.deviceId }).lean() : null;
-      if (event.action === 'in' && !(next && matchesPair(event, next))) {
-        const pending = await PendingAttendanceIn.findOne({ accountId: user._id, deviceId: event.deviceId, eventId: event.eventId, payloadHash: hash(event) }).lean();
-        if (pending) return { results, failed: null, deferred: { eventId: event.eventId, message: 'Waiting for the matching clock-out' } };
-      }
-      if (staged && matchesPair(staged.payload as SyncEvent, event)) {
-        const result = await apply(user, staged.payload as SyncEvent, event);
-        results.push(result, ...(result.paired ? [result.paired] : []));
-      } else if (next && matchesPair(event, next) && !await AttendanceEvent.exists({ accountId: user._id, eventId: event.eventId })) {
-        const result = await apply(user, event, next);
-        results.push(result, ...(result.paired ? [result.paired] : []));
-        if (result.paired) i++;
+      const pending = await PendingAttendanceIn.findOne({ accountId: user._id, deviceId: event.deviceId }).lean();
+      const staged = event.action !== 'in' && pending?.sessionId === event.sessionId ? pending.payload as SyncEvent : null;
+      const workday = staged ? [staged, ...run] : run;
+      const complete = isCompleteWorkday(workday);
+      // A staged clock-in stays staged until the rest of its workday can commit with it.
+      if (staged && !complete && event.action === 'switch') return deferred(event);
+      if (event.action === 'in' && !complete && pending?.eventId === event.eventId && pending.payloadHash === hash(event)) return deferred(event);
+      if (complete && (staged || !await AttendanceEvent.exists({ accountId: user._id, eventId: event.eventId }))) {
+        const result = await apply(user, workday[0]!, workday.slice(1));
+        results.push(...[result, ...(result.paired ?? [])].map(({ paired: _paired, ...r }: any) => r));
+        // Without paired results only the clock-in was acknowledged (for example, administratively closed).
+        if (result.paired) i += run.length - 1;
       } else {
-        results.push(await apply(user, event));
+        const { paired: _paired, ...result } = await apply(user, event);
+        results.push(result);
       }
       emitToAdmins(); emitToUser(user.id);
     } catch (error) {
       if (!(error instanceof AppError) || error.status === 401) throw error;
-      if (event.action === 'in' && !(events[i + 1] && matchesPair(event, events[i + 1]!)) && error.message === 'This overlaps another time entry for that worker' && await stageHistoricalIn(user, event)) return { results, failed: null, deferred: { eventId: event.eventId, message: 'Waiting for the matching clock-out' } };
-      const conflicts = [event];
-      const next = events[i + 1];
-      if (next && matchesPair(event, next)) conflicts.push(next);
+      if (event.action === 'in' && !isCompleteWorkday(run) && error.message === 'This overlaps another time entry for that worker' && await stageHistoricalIn(user, event)) return deferred(event);
+      // Nothing after a rejected clock-in or switch can apply on its own, so review the whole remainder together.
+      const conflicts = event.action === 'switch' || isCompleteWorkday(run) ? run : [event];
       for (const rejected of conflicts) await OfflineReview.updateOne({ accountId: user._id, eventId: rejected.eventId, kind: 'conflict' }, { $setOnInsert: { payloadHash: hash(rejected), originalPayload: rejected, identityId: rejected.identityId, jobId: rejected.jobId, workTypeId: rejected.workTypeId, action: rejected.action, recordedAt: new Date(rejected.recordedAt), receivedAt: new Date(), reason: error.message } }, { upsert: true });
       const review = await OfflineReview.findOne({ accountId: user._id, eventId: event.eventId, kind: 'conflict', payloadHash: hash(event) }).lean();
       return { results, failed: { eventId: event.eventId, code: error.code, message: error.message, reviewed: !!review?.reviewedAt } };

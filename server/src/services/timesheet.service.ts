@@ -7,7 +7,9 @@ import { WorkType } from '../models/WorkType.js';
 import { WorkerIdentity } from '../models/WorkerIdentity.js';
 import { AppError } from '../utils/AppError.js';
 import { dayStartOf, localDate, localDateTime, localToUtc, shiftDate } from '../utils/time.js';
+import { workdayKey, workdayStart, workdayStartedIn } from '../utils/workday.js';
 import { getOrgTimezone } from './org.service.js';
+import { assertPayrollOpen } from './payrollLock.service.js';
 import { emitToAdmins, emitToUser } from './realtime.service.js';
 import { withAttendanceTransaction } from './attendanceTransaction.service.js';
 import { assertNoAttendanceOverlap } from './attendanceOverlap.service.js';
@@ -43,6 +45,8 @@ type EntryLean = {
   hourlyRateCentsSnapshot: number | null;
   travelMinutes: number;
   editedAt: Date | null;
+  workdayId?: Types.ObjectId | null;
+  workdayStartedAt?: Date | null;
 };
 
 const minutesBetween = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime()) / 60_000);
@@ -72,6 +76,11 @@ export async function toEntryDtos(entries: EntryLean[], tz: string) {
     startedLocal: localDateTime(e.startedAt, tz),
     endedLocal: e.endedAt ? localDateTime(e.endedAt, tz) : null,
     minutes: e.endedAt ? minutesBetween(e.startedAt, e.endedAt) : null,
+    // Exact elapsed time. Sum this, never the rounded `minutes`.
+    durationMs: e.endedAt ? e.endedAt.getTime() - e.startedAt.getTime() : null,
+    workdayId: workdayKey(e),
+    workdayStartedLocal: localDateTime(workdayStart(e), tz),
+    isSwitched: !!e.workdayId,
     travelMinutes: e.travelMinutes,
     isTailgate: e.isTailgate,
     hourlyRate: e.hourlyRateCentsSnapshot == null ? null : e.hourlyRateCentsSnapshot / 100,
@@ -95,7 +104,7 @@ function resolveRange(f: TimesheetFilters, tz: string) {
 export async function queryTimesheet(f: TimesheetFilters) {
   const tz = await getOrgTimezone();
   const range = resolveRange(f, tz);
-  const filter: Record<string, unknown> = { voidedAt: null, startedAt: { $gte: range.start, $lt: range.end } };
+  const filter: Record<string, unknown> = { voidedAt: null, ...workdayStartedIn({ $gte: range.start, $lt: range.end }) };
   if (f.workerId) filter.workerId = f.workerId;
   if (f.jobId) filter.jobId = f.jobId;
   if (f.workTypeId) filter.workTypeId = f.workTypeId;
@@ -115,28 +124,20 @@ export async function queryTimesheet(f: TimesheetFilters) {
       .skip(unpaged ? 0 : (page - 1) * pageSize)
       .limit(unpaged ? f.limit! : pageSize)
       .lean() as Promise<EntryLean[]>,
-    TimeEntry.aggregate<{ _id: null; count: number; minutes: number }>([
+    TimeEntry.aggregate<{ _id: null; count: number; milliseconds: number }>([
       { $match: matchStage },
       {
         $group: {
           _id: null,
           count: { $sum: 1 },
-          // Per-entry rounding to whole minutes (floor(x + 0.5) = Math.round), matching the per-entry display.
-          minutes: {
-            $sum: {
-              $cond: [
-                { $eq: ['$endedAt', null] },
-                0,
-                { $floor: { $add: [{ $divide: [{ $subtract: ['$endedAt', '$startedAt'] }, 60_000] }, 0.5] } },
-              ],
-            },
-          },
+          // Sum exact elapsed milliseconds; round only after aggregation.
+          milliseconds: { $sum: { $cond: [{ $eq: ['$endedAt', null] }, 0, { $subtract: ['$endedAt', '$startedAt'] }] } },
         },
       },
     ]),
   ]);
   const dtos = await toEntryDtos(entries, tz);
-  const total = totals[0] ?? { count: 0, minutes: 0 };
+  const total = totals[0] ?? { count: 0, milliseconds: 0 };
   return {
     timezone: tz,
     range: { from: range.from, to: range.to },
@@ -145,7 +146,8 @@ export async function queryTimesheet(f: TimesheetFilters) {
     pageSize: unpaged ? dtos.length : pageSize,
     totalPages: unpaged ? 1 : Math.max(1, Math.ceil(total.count / pageSize)),
     // Labour only (finished entries); travel is reported per entry. No overtime tier (Q1).
-    totalHours: Math.round((total.minutes / 60) * 10) / 10,
+    totalMinutes: Math.round(total.milliseconds / 60_000),
+    totalHours: Math.round((total.milliseconds / 3_600_000) * 10) / 10,
     entries: dtos,
   };
 }
@@ -189,6 +191,7 @@ async function createEntryTransaction(
   if (input.identityId && !identity) throw AppError.badRequest('Identity is not assigned to this worker');
   const historicRate = identity ? rateAt(identity.rateHistory.map((v) => ({ effectiveAt: v.effectiveAt, hourlyRateCents: v.hourlyRateCents ?? null })), start) : undefined;
   if (input.identityId && identity && historicRate === undefined) throw AppError.conflict('No verified identity rate exists for the selected date');
+  await assertPayrollOpen([{ startedAt: start }], tz);
   await assertNoAttendanceOverlap(worker!._id, start, end);
 
   const entry = await TimeEntry.create({
@@ -281,12 +284,15 @@ async function updateEntryTransaction(
   if (changes.length === 0) throw AppError.badRequest('No changes');
 
   assertTimes(start, end);
+  await assertPayrollOpen([entry, { startedAt: start, workdayStartedAt: entry.workdayStartedAt }], tz);
   await assertNoAttendanceOverlap(entry.workerId, start, end, id);
   set.editedAt = new Date();
 
   // Optimistic concurrency: refuse if the entry changed since we read it (e.g. the worker clocked out).
   const updated = await TimeEntry.findOneAndUpdate({ _id: id, updatedAt: prevUpdatedAt }, { $set: set }, { new: true });
   if (!updated) throw AppError.conflict('This entry was changed by someone else. Reload and try again.');
+  // Moving the clock-in moves the start of the whole workday for its later segments.
+  if (set.startedAt && !entry.workdayId) await TimeEntry.updateMany({ workerId: entry.workerId, workdayId: entry._id }, { $set: { workdayStartedAt: start } });
   await TimeEntryAudit.create({ entryId: entry._id, editedBy: adminId, action: 'edit', changes, reason: patch.reason });
   return { workerId: entry.workerId.toString(), tz };
 }

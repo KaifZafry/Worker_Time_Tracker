@@ -248,10 +248,10 @@ export function DashboardPage() {
           hint={stats.activeNow === 0 ? 'Nobody is clocked in' : `Across ${jobsActive} ${jobsActive === 1 ? 'job' : 'jobs'}`} />
         <Stat label="Workers today" value={stats.workersToday} icon={Users} tone="brand"
           hint={`${d.entryCountToday} ${d.entryCountToday === 1 ? 'entry' : 'entries'} logged today`} />
-        <Stat label="Hours today" value={stats.hoursToday.toFixed(1)} icon={Timer} tone="warning"
-          hint={stats.workersToday > 0 ? `${(stats.hoursToday / stats.workersToday).toFixed(1)} h average per worker` : 'No time logged yet'} />
-        <Stat label="Hours this week" value={stats.hoursWeek.toFixed(1)} icon={CalendarDays} tone="brand"
-          hint={`${stats.hoursToday.toFixed(1)} h of it logged today`} />
+        <Stat label="Hours today" value={formatMinutes(stats.minutesToday)} icon={Timer} tone="warning"
+          hint={stats.workersToday > 0 ? `${formatMinutes(Math.round(stats.minutesToday / stats.workersToday))} average per worker` : 'No time logged yet'} />
+        <Stat label="Hours this week" value={formatMinutes(stats.minutesWeek)} icon={CalendarDays} tone="brand"
+          hint={`${formatMinutes(stats.minutesToday)} of it logged today`} />
       </div>
 
       {d.attention.length > 0 && (

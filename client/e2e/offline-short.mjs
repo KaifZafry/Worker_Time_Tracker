@@ -51,18 +51,16 @@ try {
     await page.getByRole('region', { name: `Worker, ${label}` }).getByRole('button', { name: 'Clock In' }).click();
     await page.getByRole('button', { name: 'Job' }).click();
     await page.getByRole('button', { name: 'Work' }).click();
-    await page.getByRole('region', { name: `Worker, ${label}` }).getByText('Working').waitFor();
+    await page.getByText('Clocked In', { exact: true }).waitFor();
   };
   const finish = async label => {
-    await page.getByRole('region', { name: `Worker, ${label}` }).getByRole('button', { name: 'Clock Out' }).click();
+    await page.getByRole('button', { name: 'Clock Out' }).click();
     await page.getByRole('alertdialog', { name: 'Confirm clock out' }).getByRole('button', { name: 'Clock Out' }).click();
     await page.getByText('Ready to start?').waitFor();
   };
   await start('Carpenter'); await set(16); await finish('Carpenter');
   await set(17); await start('Operator'); await set(21);
-  await page.getByRole('region', { name: 'Worker, Operator' }).getByRole('button', { name: 'Clock Out' }).click();
-  await page.getByRole('alertdialog', { name: 'Session too short' }).getByRole('button', { name: /Discard session/ }).click();
-  await page.getByText('Ready to start?').waitFor();
+  await finish('Operator');
   await set(22); await start('Operator'); await set(38); await finish('Operator');
   await page.getByText(/6 pending events/).waitFor();
   await page.reload(); await page.getByText(/6 pending events/).waitFor();
@@ -70,11 +68,12 @@ try {
   await page.getByText(/Online.*0 pending events/).waitFor({ timeout: 30000 });
   const entries = await TimeEntry.find({ workerId: user.id }).sort({ startedAt: 1 });
   assert.equal(entries.length, 3); assert.equal(entries[0].identityId.toString(), ids[0].id);
-  assert.equal(entries[1].identityId.toString(), ids[1].id); assert.ok(entries[1].voidedAt);
-  assert.equal(entries[2].identityId.toString(), ids[1].id); assert.equal(entries.filter(e => !e.voidedAt).length, 2);
+  assert.equal(entries[1].identityId.toString(), ids[1].id); assert.equal(entries[1].voidedAt, null);
+  assert.equal(entries[2].identityId.toString(), ids[1].id); assert.equal(entries.filter(e => !e.voidedAt).length, 3);
+  assert.ok(Math.abs((entries[1].endedAt.getTime() - entries[1].startedAt.getTime()) - 4 * 60000) <= 1000);
   assert.ok(Math.abs(entries[2].startedAt.getTime() - (baseTime + 22 * 60000)) <= 1000);
   assert.ok(Math.abs(entries[2].endedAt.getTime() - (baseTime + 38 * 60000)) <= 1000);
-  console.log('Offline 15-minute identity switch and discarded session browser flow passed.');
+  console.log('Offline short sessions and sequential identities browser flow passed.');
   await context.close();
 } finally {
   await browser?.close();

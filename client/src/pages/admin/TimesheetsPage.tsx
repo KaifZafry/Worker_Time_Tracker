@@ -5,6 +5,7 @@ import { useWorkers, useWorkTypes, useWorkerIdentities } from '../../lib/adminAp
 import { formatDateTime, formatMinutes } from '../../lib/format';
 import { useJobs } from '../../lib/jobsApi';
 import { OfflineReviewPanel } from './OfflineReviewPanel';
+import { PayrollPanel, TaskCorrectionsPanel } from './PayrollPanel';
 import {
   useAudit, useCreateEntry, useTimesheet, useUpdateEntry,
   type Entry, type EntryPatch, type TimesheetFilters,
@@ -172,6 +173,7 @@ function EntryRow({ e, tz, onEdit }: { e: Entry; tz: string; onEdit: () => void 
         <div className="mx-4 mb-4 space-y-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs text-slate-500 dark:border-white/5 dark:bg-white/[0.03]">
           <div className="flex flex-wrap gap-x-6 gap-y-1">
             <span>Entry ID: {e.id}</span>
+            {e.isSwitched && <span>Task switch in workday from {e.workdayStartedLocal.replace('T', ' ')}</span>}
             <span>Rate: {e.hourlyRate == null ? 'not set' : `$${e.hourlyRate.toFixed(2)}/hr`}</span>
             <span>Travel: {e.travelMinutes}m</span>
             <span>Tailgate: {e.isTailgate ? 'Yes' : 'No'}</span>
@@ -253,6 +255,8 @@ export function TimesheetsPage() {
       </PageHeader>
 
       <OfflineReviewPanel />
+      <TaskCorrectionsPanel />
+      <PayrollPanel />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <select value={f.workerId} onChange={(e) => setF({ ...f, workerId: e.target.value })} className={selectCls} aria-label="Filter by worker">
@@ -278,7 +282,7 @@ export function TimesheetsPage() {
       {data.isLoading ? <Loading /> : data.isError ? <ErrorText error={data.error} /> : (
         <>
           <div className="mb-3 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-2.5 text-xs text-slate-600 dark:border-blue-400/20 dark:bg-blue-500/10 dark:text-slate-300">
-            <FileText size={14} className="text-blue-600 dark:text-blue-300" />Total: <b className="text-slate-800 dark:text-white">{data.data!.totalHours.toFixed(1)} hours</b> ({data.data!.count} {data.data!.count === 1 ? 'entry' : 'entries'})
+            <FileText size={14} className="text-blue-600 dark:text-blue-300" />Total: <b className="text-slate-800 dark:text-white">{formatMinutes(data.data!.totalMinutes)}</b> ({data.data!.count} {data.data!.count === 1 ? 'entry' : 'entries'})
           </div>
           <div className={`${cardCls} overflow-hidden`}>
             {data.data!.entries.length === 0 && <EmptyState icon={<FileText size={18} />} title="No entries in this range" hint="Try widening the dates or clearing a filter." />}

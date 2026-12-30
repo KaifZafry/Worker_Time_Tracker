@@ -6,12 +6,15 @@ export interface OfflineEvent {
   sessionId: string;
   sequence: number;
   serverEntryId?: string;
-  action: 'in' | 'out' | 'discard';
+  /** For 'switch', jobId/workTypeId are the NEW task. */
+  action: 'in' | 'switch' | 'out' | 'discard';
   identityId: string;
   jobId: string;
   workTypeId: string;
   isTailgate: boolean;
   recordedAt: string;
+  /** 'switch' only: the event that started the task being left. */
+  predecessorId?: string;
 }
 export interface OfflineSnapshot {
   accountId: string;
@@ -116,7 +119,7 @@ export async function saveOfflineSnapshot(snapshot: Omit<OfflineSnapshot, 'nextS
     const localActive = previous?.clock.active?.id && previous.clock.active.id.includes('-');
     const preserveClock = !!((pending || localActive) && previous);
     const verifiedDay = localDay(snapshot.clock.serverNow);
-    accounts.put({ ...snapshot, clock: preserveClock ? previous!.clock : snapshot.clock, onlineClockInDay: verifiedDay, cachedAt: preserveClock ? previous!.cachedAt : new Date().toISOString(), nextSequence: previous?.nextSequence ?? 0, deviceId: previous?.deviceId ?? crypto.randomUUID(), lastRecordedAt: previous?.lastRecordedAt });
+    accounts.put({ ...snapshot, clock: preserveClock ? { ...previous!.clock, taskSwitchEnabled: snapshot.clock.taskSwitchEnabled } : snapshot.clock, onlineClockInDay: verifiedDay, cachedAt: preserveClock ? previous!.cachedAt : new Date().toISOString(), nextSequence: previous?.nextSequence ?? 0, deviceId: previous?.deviceId ?? crypto.randomUUID(), lastRecordedAt: previous?.lastRecordedAt });
     await complete;
   } finally { db.close(); }
 }
@@ -128,7 +131,7 @@ export async function readOfflineSnapshot(accountId: string): Promise<OfflineSna
 }
 
 /** Commit the event and resulting clock state together, including across competing tabs. */
-export async function queueOfflineEvent(accountId: string, action: 'in' | 'out' | 'discard', selection?: { identityId: string; jobId: string; workTypeId: string; isTailgate: boolean }): Promise<OfflineSnapshot> {
+export async function queueOfflineEvent(accountId: string, action: OfflineEvent['action'], selection?: { identityId: string; jobId: string; workTypeId: string; isTailgate: boolean }, expectedTaskId?: string): Promise<OfflineSnapshot> {
   const db = await openDb();
   try {
     const tx = db.transaction(['accounts', 'events'], 'readwrite');
@@ -147,22 +150,36 @@ export async function queueOfflineEvent(accountId: string, action: 'in' | 'out' 
     } else {
       if (!active?.identity) { tx.abort(); await complete.catch(() => {}); throw new Error('No locally recorded session is open'); }
       if (!/^(?:[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.test(active.id)) { tx.abort(); await complete.catch(() => {}); throw new Error('The active session cannot be verified on this device'); }
-      const elapsed = Date.now() - new Date(active.startedAt).getTime();
-      if (action === 'out' && elapsed < active.minimumMinutes * 60_000) { tx.abort(); await complete.catch(() => {}); throw new Error('This session is shorter than the minimum'); }
+      const elapsed = Date.now() - new Date(active.taskStartedAt ?? active.startedAt).getTime();
+      if (action === 'switch') {
+        const problem = !snapshot.clock.taskSwitchEnabled ? 'Switching tasks is not available yet'
+          : !active.id.includes('-') && active.deviceTracked ? 'This workday is recorded on another device. Switch tasks on that device.'
+          // Another tab may have switched or clocked out since this screen was drawn.
+          : expectedTaskId && expectedTaskId !== (active.taskId ?? active.id) ? 'The current task has changed. Check it and try again.'
+          : !chosen || !snapshot.jobs.some((j) => j.id === chosen!.jobId) || !snapshot.types.some((t) => t.id === chosen!.workTypeId) ? 'That job or work type is unavailable'
+          : chosen.jobId === active.job.id && chosen.workTypeId === active.workType.id ? 'Select a different task'
+          : elapsed <= 0 ? 'Wait a moment before switching again' : null;
+        if (problem) { tx.abort(); await complete.catch(() => {}); throw new Error(problem); }
+      }
+      if (action === 'out' && elapsed <= 0) { tx.abort(); await complete.catch(() => {}); throw new Error('Clock-out must be after clock-in'); }
       if (action === 'discard' && (elapsed < 0 || elapsed >= active.minimumMinutes * 60_000)) { tx.abort(); await complete.catch(() => {}); throw new Error('Only short sessions can be discarded'); }
-      chosen = { identityId: active.identity.id, jobId: active.job.id, workTypeId: active.workType.id, isTailgate: active.isTailgate };
+      chosen = action === 'switch' ? { ...chosen!, identityId: active.identity.id, isTailgate: false }
+        : { identityId: active.identity.id, jobId: active.job.id, workTypeId: active.workType.id, isTailgate: active.isTailgate };
     }
     const recordedAt = new Date().toISOString();
     if (snapshot.lastRecordedAt && recordedAt < snapshot.lastRecordedAt) { tx.abort(); await complete.catch(() => {}); throw new Error('Device clock moved backwards; correct it before recording attendance'); }
     const eventId = crypto.randomUUID();
     const deviceId = snapshot.deviceId ?? crypto.randomUUID();
     const serverEntryId = action !== 'in' && !active!.id.includes('-') ? active!.id : undefined;
-    const event: QueuedEvent = { ...chosen!, action, eventId, deviceId, sessionId: action === 'in' ? eventId : serverEntryId ? eventId : active!.id, ...(serverEntryId ? { serverEntryId } : {}), accountId, sequence: snapshot.nextSequence, recordedAt };
+    const event: QueuedEvent = { ...chosen!, action, eventId, deviceId, sessionId: action === 'in' ? eventId : serverEntryId ? eventId : active!.id, ...(serverEntryId ? { serverEntryId } : action === 'switch' ? { predecessorId: active!.taskId ?? active!.id } : {}), accountId, sequence: snapshot.nextSequence, recordedAt };
     const identity = snapshot.clock.identities?.find((i) => i.id === event.identityId);
     const job = snapshot.jobs.find((j) => j.id === event.jobId);
     const type = snapshot.types.find((t) => t.id === event.workTypeId);
-    const clock = { ...snapshot.clock, serverNow: recordedAt, active: action !== 'in' ? null : {
-      id: event.eventId, identity, startedAt: recordedAt, isTailgate: event.isTailgate, travelMinutes: 0,
+    // Switching keeps the workday (id, startedAt, identity) and replaces only the current task.
+    const clock = { ...snapshot.clock, serverNow: recordedAt, active: action === 'switch' ? {
+      ...active!, id: event.sessionId, taskId: eventId, taskStartedAt: recordedAt, isTailgate: false, travelMinutes: 0, deviceTracked: false, job: job!, workType: type!,
+    } : action !== 'in' ? null : {
+      id: event.eventId, taskId: event.eventId, identity, startedAt: recordedAt, taskStartedAt: recordedAt, isTailgate: event.isTailgate, travelMinutes: 0,
       minimumMinutes, canClockOutAt: new Date(Date.parse(recordedAt) + minimumMinutes * 60_000).toISOString(),
       job: job!, workType: type!,
     } };

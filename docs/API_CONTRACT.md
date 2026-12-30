@@ -81,7 +81,8 @@ Excel output is styled like the reference sheets (navy header bands, light week 
 ### Pay rules used by the time card
 Derived from the reference time card and verified to reproduce it exactly (`server/src/services/reports/payRules.ts`, `tests/payrules.test.ts`):
 - Hours are grouped by the local day an entry **started** on, then split per day: first **10.00 h** regular, **10–12 h at 1.5×**, beyond **12 h at 2×**.
-- Hours are rounded to 2 decimals **before** rates are applied (the reference's $129.60 and $1,288.80 require this); money is integer cents.
+- **Original rounding:** each entry's hours are rounded to 2 decimals **before** rates are applied (the reference's $129.60 and $1,288.80 require this); money is integer cents.
+- **Exact rounding:** elapsed time is summed exactly and only the final amounts are rounded. It applies to workdays on or after `PAYROLL_EXACT_FROM`, and always to workdays with a task switch. Unset means original rounding for all other days.
 - **Stat pay** = 8.00 h × the worker's current rate for each statutory holiday (Settings) inside the period.
 - **Travel** is paid at the regular rate. **Sick days** are shown but unpaid.
 - Each day is priced at the rate snapshot of its first entry; if rates differ within the period the stub shows one set of lines per rate.
@@ -89,10 +90,10 @@ Derived from the reference time card and verified to reproduce it exactly (`serv
 
 ## Phase 6 (implemented)
 
-### Short-entry rule (`SHORT_ENTRY_MINUTES`, default 15; 0 disables)
+### Short sessions (`SHORT_ENTRY_MINUTES`, default 15; a legacy discard and alert threshold only)
 | Method | Path | Notes |
 |--------|------|-------|
-| POST | /worker/clock/out | **409 `SHORT_ENTRY`** (`details: {minutesWorked, minimumMinutes, canClockOutAt}`) if the session is younger than the minimum; the session stays open. The age check is part of the atomic update |
+| POST | /worker/clock/out | saves a session of any length |
 | POST | /worker/clock/discard | voids the open session as uncounted. Only while it is still under the minimum (else 409), so real work cannot be erased. The entry is kept with `voidedAt` and an audit record (`action: "void"`) |
 
 `GET /worker/clock` `active` now includes `minimumMinutes` and `canClockOutAt`. Voided entries are excluded from timesheets, history, exports, job statistics, overlap checks, travel calculation and edits.
@@ -119,6 +120,22 @@ Authenticated with the same session cookie (unauthenticated or revoked sessions 
 - `clock:changed` → the affected worker's devices
 
 Production reverse proxies must forward WebSocket upgrades on `/socket.io`.
+
+## Continuous workday, task switching and corrections
+
+One clock-in, any number of task switches and one clock-out form a **workday**. Each task is its own `TimeEntry`. The first has `workdayId: null`; later ones carry `workdayId` (the first entry's id) and `workdayStartedAt`. There is no parent record. A switch ends one entry and starts the next at the same instant, keeping the identity and rate snapshot. A workday belongs to the organization-local day it started on.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| POST | /worker/clock/switch-task | `{jobId, workTypeId, expectedEntryId, transitionId}`. Atomic. Repeating a `transitionId` returns the original result. 409 if the worker is not on `expectedEntryId`, or the task is unchanged or unavailable. Refused while `TASK_SWITCH_ENABLED` is off |
+| PATCH | /worker/history/:entryId/task | `{jobId, workTypeId, reason, expectedVersion}`; own finished entries only. 200 `{status:"applied"}`, or 202 `{status:"pending"}` when payroll is finalized. 409 on a stale version. Any other field, such as a time or rate, is rejected with 400 |
+| GET | /admin/task-corrections | corrections awaiting a decision |
+| POST | /admin/task-corrections/:id/approve, /reject | `{note}` |
+| GET/PUT | /admin/payroll-lock | PUT `{lockedThrough: 'YYYY-MM-DD'\|null, note}`; each change is kept in the history. Entries in a finalized period cannot be added or edited |
+
+`GET /worker/clock` adds `taskSwitchEnabled` and, on `active`, `taskStartedAt` and `deviceTracked`; `active.startedAt` is the start of the workday. `GET /worker/history` adds `days[].workdays[]` and, per entry, `version`, `canCorrect`, `needsApproval` and `correction`. `GET /admin/timesheets` adds `totalMinutes` and, per entry, `workdayId`, `workdayStartedLocal` and `isSwitched`.
+
+`POST /worker/clock/sync` accepts the action `switch`; its `jobId`/`workTypeId` are the **new** task. It names the task being left with either `predecessorId` (the event that started it) or `serverEntryId` (a task started on the server). A complete offline workday is committed in one transaction.
 
 ## Planned (routers mount under `/admin` and `/worker`)
 - Nothing further planned for the API beyond Phase 7 (hardening and deployment).

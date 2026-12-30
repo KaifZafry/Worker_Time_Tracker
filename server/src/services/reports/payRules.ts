@@ -4,7 +4,13 @@
  * pay stub total $2,684.40. Anything the sample cannot confirm is listed in docs/OPEN_QUESTIONS.md (Q1, Q21-Q24).
  *
  * All hour arithmetic is in integer hundredths of an hour ("h100") and money in integer cents, so there is
- * no floating-point drift. Hours are rounded to 2 decimals BEFORE rates are applied, as in the reference sheet.
+ * no floating-point drift.
+ *
+ * Two pricing policies exist, chosen per workday so that regenerating an old report never changes its amounts:
+ *  - original: minutes are rounded per entry and hours to 2 decimals BEFORE rates apply, as in the reference sheet;
+ *  - exact: elapsed milliseconds are aggregated and only the money is rounded (OPEN_QUESTIONS Q23).
+ * Exact pricing applies from PAYROLL_EXACT_FROM. It also always applies to days with task switches: those cannot
+ * predate it, and rounding every segment separately would invent or lose minutes.
  */
 export const DAILY_REGULAR_H100 = 1000; // first 10.00 h of a day are regular time
 export const DAILY_OT15_UNTIL_H100 = 1200; // 10.00-12.00 h at 1.5x, beyond 12.00 h at 2x
@@ -30,6 +36,10 @@ export interface CardEntry {
   startedLocal: string; // YYYY-MM-DDTHH:mm in the organization timezone
   endedLocal: string;
   minutes: number;
+  durationMs?: number; // Exact interval duration for pricing.
+  startedMs?: number; // Exact start; orders segments that share a displayed minute.
+  workDate?: string; // Local date the workday began; defaults to the entry's own start date.
+  isSwitched?: boolean; // Started by a task switch.
   job: string;
   workType: string;
   rateCents: number | null; // snapshot taken when the entry was created
@@ -77,20 +87,23 @@ export function computeTimeCard(input: {
   sickDates: string[];
   /** Used for stat pay (not tied to any single entry). */
   currentRateCents: number | null;
+  /** First date (YYYY-MM-DD) under exact pricing; null keeps the original pricing. Omitted: exact throughout. */
+  exactPayFrom?: string | null;
 }): TimeCard {
-  const { entries, holidays, sickDates, currentRateCents } = input;
+  const { entries, holidays, sickDates, currentRateCents, exactPayFrom = '0000-01-01' } = input;
 
-  // Group by the local date the entry started on.
+  // Group by the local date the workday started on.
   const days = new Map<string, CardEntry[]>();
-  for (const e of [...entries].sort((a, b) => a.startedLocal.localeCompare(b.startedLocal))) {
-    const date = e.startedLocal.slice(0, 10);
+  for (const e of [...entries].sort((a, b) => (a.startedMs != null && b.startedMs != null ? a.startedMs - b.startedMs : a.startedLocal.localeCompare(b.startedLocal)))) {
+    const date = e.workDate ?? e.startedLocal.slice(0, 10);
     days.set(date, [...(days.get(date) ?? []), e]);
   }
 
-  type Totals = { reg: number; ot15: number; ot2: number; travelMin: number };
+  // reg/ot15/ot2 are displayed hours. The old* fields hold the part priced from rounded hours, *Ms the exact part.
+  type Totals = { reg: number; ot15: number; ot2: number; oldReg: number; oldOt15: number; oldOt2: number; oldTravelMin: number; travelMin: number; regMs: number; ot15Ms: number; ot2Ms: number };
   const byRate = new Map<number | null, Totals>();
   const bucket = (r: number | null) => {
-    const t = byRate.get(r) ?? { reg: 0, ot15: 0, ot2: 0, travelMin: 0 };
+    const t = byRate.get(r) ?? { reg: 0, ot15: 0, ot2: 0, oldReg: 0, oldOt15: 0, oldOt2: 0, oldTravelMin: 0, travelMin: 0, regMs: 0, ot15Ms: 0, ot2Ms: 0 };
     byRate.set(r, t);
     return t;
   };
@@ -105,7 +118,9 @@ export function computeTimeCard(input: {
 
   let unpriced = 0;
   for (const [date, list] of days) {
-    const h100 = minutesToH100(list.reduce((s, e) => s + e.minutes, 0));
+    const exact = list.some((e) => e.isSwitched) || (exactPayFrom != null && date >= exactPayFrom);
+    const msOf = (e: CardEntry) => (exact && e.durationMs != null ? e.durationMs : Math.round(e.minutes * 60_000));
+    const h100 = Math.round(list.reduce((s, e) => s + msOf(e), 0) / 36_000);
     const split = splitDay(h100);
     const w = week(date);
     w.h100 += h100;
@@ -125,16 +140,30 @@ export function computeTimeCard(input: {
     // Allocate daily overtime in chronological order, pricing each portion at
     // its own snapshot. Round cumulative minutes so portions sum to the same
     // rounded daily total used by the existing report.
-    let elapsedMinutes = 0;
+    let elapsedMs = 0;
     let previous = splitDay(0);
     for (const e of list) {
-      elapsedMinutes += e.minutes;
-      const next = splitDay(minutesToH100(elapsedMinutes));
+      const previousMs = elapsedMs;
+      elapsedMs += msOf(e);
+      const next = splitDay(Math.round(elapsedMs / 36_000));
       const t = bucket(e.rateCents);
       t.reg += next.reg - previous.reg;
       t.ot15 += next.ot15 - previous.ot15;
       t.ot2 += next.ot2 - previous.ot2;
-      t.travelMin += e.travelMinutes;
+      const regularLimit = 10 * 3_600_000;
+      const overtimeLimit = 12 * 3_600_000;
+      const portion = (lower: number, upper: number) => Math.max(0, Math.min(elapsedMs, upper) - Math.max(previousMs, lower));
+      if (exact) {
+        t.regMs += portion(0, regularLimit);
+        t.ot15Ms += portion(regularLimit, overtimeLimit);
+        t.ot2Ms += portion(overtimeLimit, Number.POSITIVE_INFINITY);
+        t.travelMin += e.travelMinutes;
+      } else {
+        t.oldReg += next.reg - previous.reg;
+        t.oldOt15 += next.ot15 - previous.ot15;
+        t.oldOt2 += next.ot2 - previous.ot2;
+        t.oldTravelMin += e.travelMinutes;
+      }
       if (e.rateCents == null) unpriced += next.reg - previous.reg + next.ot15 - previous.ot15 + next.ot2 - previous.ot2;
       previous = next;
     }
@@ -151,11 +180,13 @@ export function computeTimeCard(input: {
   const lines: StubLine[] = [];
   const many = rates.length > 1;
   const suffix = (r: number) => (many ? ` @ $${(r / 100).toFixed(2)}` : '');
+  // One rounding to cents per line, over both policies' portions.
+  const pay = (oldH100: number, ms: number, rate: number) => Math.round((oldH100 * rate) / 100 + (ms * rate) / 3_600_000);
   for (const r of rates) {
     const t = byRate.get(r)!;
-    if (t.reg > 0 || !many) lines.push({ label: `Regular Time${suffix(r)}`, h100: t.reg, rateCents: r, amountCents: amountCents(t.reg, r) });
-    if (t.ot15 > 0) lines.push({ label: `OT 1.5×${suffix(r)}`, h100: t.ot15, rateCents: ot15Rate(r), amountCents: amountCents(t.ot15, ot15Rate(r)) });
-    if (t.ot2 > 0) lines.push({ label: `OT 2×${suffix(r)}`, h100: t.ot2, rateCents: ot2Rate(r), amountCents: amountCents(t.ot2, ot2Rate(r)) });
+    if (t.reg > 0 || t.regMs > 0 || !many) lines.push({ label: `Regular Time${suffix(r)}`, h100: t.reg, rateCents: r, amountCents: pay(t.oldReg, t.regMs, r) });
+    if (t.ot15 > 0 || t.ot15Ms > 0) lines.push({ label: `OT 1.5×${suffix(r)}`, h100: t.ot15, rateCents: ot15Rate(r), amountCents: pay(t.oldOt15, t.ot15Ms, ot15Rate(r)) });
+    if (t.ot2 > 0 || t.ot2Ms > 0) lines.push({ label: `OT 2×${suffix(r)}`, h100: t.ot2, rateCents: ot2Rate(r), amountCents: pay(t.oldOt2, t.ot2Ms, ot2Rate(r)) });
   }
   if (currentRateCents != null && holidays.length > 0) {
     const h100 = holidays.length * STAT_PAY_H100;
@@ -164,9 +195,9 @@ export function computeTimeCard(input: {
   // Travel is paid at the regular rate (Q4).
   for (const r of rates) {
     const t = byRate.get(r)!;
-    if (t.travelMin > 0) {
-      const h100 = minutesToH100(t.travelMin);
-      lines.push({ label: `Travel${suffix(r)}`, h100, rateCents: r, amountCents: amountCents(h100, r) });
+    if (t.travelMin + t.oldTravelMin > 0) {
+      const h100 = minutesToH100(t.travelMin + t.oldTravelMin);
+      lines.push({ label: `Travel${suffix(r)}`, h100, rateCents: r, amountCents: pay(minutesToH100(t.oldTravelMin), t.travelMin * 60_000, r) });
     }
   }
 
